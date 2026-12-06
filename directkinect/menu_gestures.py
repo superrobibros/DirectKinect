@@ -341,12 +341,15 @@ class BodyMenuNavigator:
     PAUSE_TOGGLE_HOLD_SEC = 0.80
     CURSOR_DWELL_CLICK_SEC = 0.85
 
-    # 1:1 Air Trackpad tuning (normalized hand-box travel per arrow step)
+    # 1:1 Air Trackpad tuning (normalized hand-box travel per arrow step + edge auto-scroll)
     TRACKPAD_STEP_X = 0.145            # ~8-9 cm hand travel -> 1 Left/Right arrow
     TRACKPAD_STEP_Y = 0.155            # ~7-8 cm hand travel -> 1 Up/Down arrow
     TRACKPAD_MIN_STEP_INTERVAL = 0.13  # Max ~7.5 steps/sec, prevents double-bounce
     TRACKPAD_DWELL_GRACE_SEC = 0.24    # Brief pause after stepping before gold click ring fills
     TRACKPAD_STEP_FLASH_SEC = 0.22     # Arrow icon flash duration on floating cursor
+    TRACKPAD_EDGE_MARGIN = 0.13        # Outer 13% edge strip auto-scrolls continuously
+    TRACKPAD_EDGE_HOLD_SEC = 0.28      # Initial hold at screen edge before auto-scroll starts
+    TRACKPAD_EDGE_REPEAT_SEC = 0.36    # Smooth auto-scroll repeat interval at screen edge
 
     def __init__(
         self,
@@ -406,6 +409,10 @@ class BodyMenuNavigator:
         self._tp_last_step_time: float = 0.0
         self._tp_flash_dir: str = ""
         self._tp_flash_until: float = 0.0
+        self._tp_edge_dir: str = ""
+        self._tp_edge_progress: float = 0.0
+        self._tp_edge_fired: bool = False
+        self._tp_edge_last_fire: float = 0.0
 
     def close(self) -> None:
         pass
@@ -424,6 +431,9 @@ class BodyMenuNavigator:
         self._dwell_latched = False
         self._tp_flash_dir = ""
         self._tp_flash_until = 0.0
+        self._tp_edge_dir = ""
+        self._tp_edge_progress = 0.0
+        self._tp_edge_fired = False
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -676,70 +686,122 @@ class BodyMenuNavigator:
                 fb.anchor_y = self._tp_anchor_y
 
                 if mode == "trackpad":
-                    dx_tp = self._cursor_x - self._tp_anchor_x
-                    dy_tp = self._cursor_y - self._tp_anchor_y
-                    prog_x = abs(dx_tp) / self.TRACKPAD_STEP_X
-                    prog_y = abs(dy_tp) / self.TRACKPAD_STEP_Y
+                    # Check if cursor is resting in one of the 4 screen-edge auto-scroll strips
+                    m = self.TRACKPAD_EDGE_MARGIN
+                    edge_depths = {
+                        "LEFT": max(0.0, m - self._cursor_x),
+                        "RIGHT": max(0.0, self._cursor_x - (1.0 - m)),
+                        "UP": max(0.0, m - self._cursor_y),
+                        "DOWN": max(0.0, self._cursor_y - (1.0 - m)),
+                    }
+                    best_edge, best_depth = max(edge_depths.items(), key=lambda kv: kv[1])
 
-                    stepped = False
-                    if max(prog_x, prog_y) >= 1.0 and (t - self._tp_last_step_time) >= self.TRACKPAD_MIN_STEP_INTERVAL:
-                        if prog_x >= prog_y:
-                            step_dir = "RIGHT" if dx_tp > 0 else "LEFT"
-                        else:
-                            step_dir = "DOWN" if dy_tp > 0 else "UP"
-
-                        # Snap both axes of the trackpad anchor to prevent diagonal drift
+                    if best_depth > 0.0:
+                        # Auto-scroll continuously while held at the screen edge!
+                        # Keep trackpad anchor synced so pulling back off the edge never fires a reverse step
                         self._tp_anchor_x = self._cursor_x
                         self._tp_anchor_y = self._cursor_y
-                        self._tp_last_step_time = t
-                        self._tp_flash_dir = step_dir
-                        self._tp_flash_until = t + self.TRACKPAD_STEP_FLASH_SEC
-
-                        # Stepping to a new tile re-arms hover-dwell Enter
                         self._dwell_anchor_x = self._cursor_x
                         self._dwell_anchor_y = self._cursor_y
                         self._dwell_progress = 0.0
                         self._dwell_latched = False
                         fb.anchor_x = self._tp_anchor_x
                         fb.anchor_y = self._tp_anchor_y
+                        fb.cursor_zone = best_edge
 
-                        self._fire_key_action(step_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
-                        stepped = True
+                        if best_edge != self._tp_edge_dir:
+                            self._tp_edge_dir = best_edge
+                            self._tp_edge_progress = 0.0
+                            self._tp_edge_fired = False
 
-                    if stepped or t < self._tp_flash_until:
-                        fb.cursor_zone = self._tp_flash_dir
-                        fb.dwell_progress = 0.0
-                    else:
-                        # Not stepping right now: if hand is moving toward a step, stay in Hand mode;
-                        # if hand is held steady anywhere (past brief post-step grace), dwell-click ENTER!
-                        drift = math.hypot(self._cursor_x - self._dwell_anchor_x, self._cursor_y - self._dwell_anchor_y)
-                        in_grace = (t - self._tp_last_step_time) < self.TRACKPAD_DWELL_GRACE_SEC
-                        if drift > 0.045 or in_grace:
-                            if drift > 0.045:
-                                self._dwell_anchor_x = self._cursor_x
-                                self._dwell_anchor_y = self._cursor_y
-                                self._dwell_latched = False
-                            self._dwell_progress = 0.0
-                            fb.cursor_zone = ""
-                            fb.dwell_progress = 0.0
-                        elif not self._dwell_latched and (t - self._last_click_time) >= 0.90:
-                            self._dwell_progress = min(1.0, self._dwell_progress + dt / self.CURSOR_DWELL_CLICK_SEC)
-                            fb.cursor_zone = "SELECT"
-                            fb.dwell_progress = self._dwell_progress
-                            if self._dwell_progress >= 0.12:
-                                fb.active_hold_label = "HOLD STILL -> ENTER"
-                                fb.active_hold_progress = self._dwell_progress
-                            if self._dwell_progress >= 1.0:
-                                self._dwell_latched = True
-                                self._dwell_progress = 0.0
-                                self._last_click_time = t
-                                fb.dwell_progress = 0.0
-                                fb.active_hold_label = ""
-                                fb.active_hold_progress = 0.0
-                                self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="CLICK")
+                        if not self._tp_edge_fired:
+                            self._tp_edge_progress = min(1.0, self._tp_edge_progress + dt / self.TRACKPAD_EDGE_HOLD_SEC)
+                            fb.dwell_progress = self._tp_edge_progress
+                            fb.active_hold_label = f"EDGE SCROLL {best_edge}"
+                            fb.active_hold_progress = self._tp_edge_progress
+                            if self._tp_edge_progress >= 1.0:
+                                self._tp_edge_fired = True
+                                self._tp_edge_last_fire = t
+                                self._tp_last_step_time = t
+                                self._fire_key_action(best_edge, fb, t, only_when_focused, audio_feedback, chime="ARROW")
                         else:
-                            fb.cursor_zone = ""
+                            rep_prog = float(np.clip((t - self._tp_edge_last_fire) / self.TRACKPAD_EDGE_REPEAT_SEC, 0.0, 1.0))
+                            fb.dwell_progress = rep_prog
+                            fb.active_hold_label = f"EDGE SCROLL {best_edge}"
+                            fb.active_hold_progress = 1.0
+                            if (t - self._tp_edge_last_fire) >= self.TRACKPAD_EDGE_REPEAT_SEC:
+                                self._tp_edge_last_fire = t
+                                self._tp_last_step_time = t
+                                self._fire_key_action(best_edge, fb, t, only_when_focused, audio_feedback, chime="ARROW")
+                    else:
+                        self._tp_edge_dir = ""
+                        self._tp_edge_progress = 0.0
+                        self._tp_edge_fired = False
+
+                        dx_tp = self._cursor_x - self._tp_anchor_x
+                        dy_tp = self._cursor_y - self._tp_anchor_y
+                        prog_x = abs(dx_tp) / self.TRACKPAD_STEP_X
+                        prog_y = abs(dy_tp) / self.TRACKPAD_STEP_Y
+
+                        stepped = False
+                        if max(prog_x, prog_y) >= 1.0 and (t - self._tp_last_step_time) >= self.TRACKPAD_MIN_STEP_INTERVAL:
+                            if prog_x >= prog_y:
+                                step_dir = "RIGHT" if dx_tp > 0 else "LEFT"
+                            else:
+                                step_dir = "DOWN" if dy_tp > 0 else "UP"
+
+                            # Snap both axes of the trackpad anchor to prevent diagonal drift
+                            self._tp_anchor_x = self._cursor_x
+                            self._tp_anchor_y = self._cursor_y
+                            self._tp_last_step_time = t
+                            self._tp_flash_dir = step_dir
+                            self._tp_flash_until = t + self.TRACKPAD_STEP_FLASH_SEC
+
+                            # Stepping to a new tile re-arms hover-dwell Enter
+                            self._dwell_anchor_x = self._cursor_x
+                            self._dwell_anchor_y = self._cursor_y
+                            self._dwell_progress = 0.0
+                            self._dwell_latched = False
+                            fb.anchor_x = self._tp_anchor_x
+                            fb.anchor_y = self._tp_anchor_y
+
+                            self._fire_key_action(step_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
+                            stepped = True
+
+                        if stepped or t < self._tp_flash_until:
+                            fb.cursor_zone = self._tp_flash_dir
                             fb.dwell_progress = 0.0
+                        else:
+                            # Not stepping right now: if hand is moving toward a step, stay in Hand mode;
+                            # if hand is held steady anywhere (past brief post-step grace), dwell-click ENTER!
+                            drift = math.hypot(self._cursor_x - self._dwell_anchor_x, self._cursor_y - self._dwell_anchor_y)
+                            in_grace = (t - self._tp_last_step_time) < self.TRACKPAD_DWELL_GRACE_SEC
+                            if drift > 0.045 or in_grace:
+                                if drift > 0.045:
+                                    self._dwell_anchor_x = self._cursor_x
+                                    self._dwell_anchor_y = self._cursor_y
+                                    self._dwell_latched = False
+                                self._dwell_progress = 0.0
+                                fb.cursor_zone = ""
+                                fb.dwell_progress = 0.0
+                            elif not self._dwell_latched and (t - self._last_click_time) >= 0.90:
+                                self._dwell_progress = min(1.0, self._dwell_progress + dt / self.CURSOR_DWELL_CLICK_SEC)
+                                fb.cursor_zone = "SELECT"
+                                fb.dwell_progress = self._dwell_progress
+                                if self._dwell_progress >= 0.12:
+                                    fb.active_hold_label = "HOLD STILL -> ENTER"
+                                    fb.active_hold_progress = self._dwell_progress
+                                if self._dwell_progress >= 1.0:
+                                    self._dwell_latched = True
+                                    self._dwell_progress = 0.0
+                                    self._last_click_time = t
+                                    fb.dwell_progress = 0.0
+                                    fb.active_hold_label = ""
+                                    fb.active_hold_progress = 0.0
+                                    self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="CLICK")
+                            else:
+                                fb.cursor_zone = ""
+                                fb.dwell_progress = 0.0
                 else:
                     # Classic Hand Aim: Outer directional halo (0.50s) + Center dwell Enter
                     dx = self._cursor_x - 0.5
@@ -811,6 +873,9 @@ class BodyMenuNavigator:
                 self._dwell_latched = False
                 self._tp_flash_dir = ""
                 self._tp_flash_until = 0.0
+                self._tp_edge_dir = ""
+                self._tp_edge_progress = 0.0
+                self._tp_edge_fired = False
 
             self._last_feedback = fb
             return fb

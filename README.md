@@ -72,6 +72,7 @@ Feels like grabbing and sliding the song carousel or navigating a laptop trackpa
 | Gesture | Action |
 |---|---|
 | **Lift Right Hand & Slide L / R / U / D** | Fires `←` / `→` / `↑` / `↓` 1:1 with every step of hand travel |
+| **Hold Near Any Screen Edge** | Auto-scrolls continuously in that direction (`↓`/`↑`/`→`/`←`) |
 | **Drop Hand & Re-Raise** | Clutches / repositions your hand without sending keys |
 | **Hold Hand Still Anywhere (0.85 s)** or **Clap** | Sends `Enter` (Select) |
 | **T-Pose** (both arms out to sides, 0.55 s) | Sends `Backspace` |

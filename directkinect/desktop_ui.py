@@ -1000,7 +1000,7 @@ class DirectKinectWindow(ctk.CTk):
     def _update_menu_legend(self, mode: str) -> None:
         if mode in ("trackpad", "smart_cursor"):
             txt = (
-                "Slide Right Hand L/R/U/D  →  Steps 1:1 with your hand (drop to clutch)\n"
+                "Slide Right Hand L/R/U/D  →  Steps 1:1 (hold screen edges to auto-scroll)\n"
                 "Hold Hand Still Anywhere (0.85s) or Clap  →  Enter\n"
                 "T-Pose (0.55s)  →  Backspace   ·   Both Hands Up / F8  →  Dance Mode"
             )

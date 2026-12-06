@@ -510,7 +510,23 @@ class DirectKinectWindow(ctk.CTk):
             button_color=TEXT_WHITE,
             font=ctk.CTkFont(size=12, weight="bold"),
             command=self._on_menu_settings_toggle,
-        ).pack(anchor="w", padx=14, pady=(0, 6))
+        ).pack(anchor="w", padx=14, pady=(0, 8))
+
+        self.seg_menu_mode = ctk.CTkSegmentedButton(
+            card,
+            values=["Arrow Gestures", "Hand Cursor"],
+            command=self._on_menu_mode_change,
+            fg_color=BG_INPUT,
+            unselected_color=BG_INPUT,
+            unselected_hover_color=BG_ELEV,
+            selected_color=JD_PINK,
+            selected_hover_color=JD_PINK_HOVER,
+            text_color=TEXT_WHITE,
+            corner_radius=12,
+            height=30,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.seg_menu_mode.pack(fill="x", padx=14, pady=(0, 8))
 
         opts_row = ctk.CTkFrame(card, fg_color="transparent")
         opts_row.pack(fill="x", padx=14, pady=(0, 8))
@@ -565,26 +581,16 @@ class DirectKinectWindow(ctk.CTk):
 
         legend = ctk.CTkFrame(card, fg_color=BG_INPUT, corner_radius=12, border_width=1, border_color=BORDER)
         legend.pack(fill="x", padx=14, pady=(0, 12))
-        legend.grid_columnconfigure(0, weight=1)
-        legend.grid_columnconfigure(1, weight=1)
 
-        items = [
-            ("Clap Hands", "Enter"),
-            ("Cross Arms (X)", "Back"),
-            ("Right Arm Out", "→ Right"),
-            ("Left Arm Out", "← Left"),
-            ("Right Arm Up", "↑ Up"),
-            ("Left Arm Up", "↓ Down"),
-        ]
-        for idx, (gesture, key_lbl) in enumerate(items):
-            r, c = divmod(idx, 2)
-            ctk.CTkLabel(
-                legend,
-                text=f"{gesture}  →  {key_lbl}",
-                font=ctk.CTkFont(size=11),
-                text_color=TEXT_LAVENDER,
-                anchor="w",
-            ).grid(row=r, column=c, sticky="w", padx=10, pady=3)
+        self.lbl_menu_legend = ctk.CTkLabel(
+            legend,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=TEXT_LAVENDER,
+            anchor="w",
+            justify="left",
+        )
+        self.lbl_menu_legend.pack(fill="x", padx=10, pady=(6, 4))
 
         ctk.CTkLabel(
             legend,
@@ -593,7 +599,7 @@ class DirectKinectWindow(ctk.CTk):
             text_color=JD_GOLD,
             anchor="w",
             justify="left",
-        ).grid(row=3, column=0, columnspan=2, sticky="w", padx=10, pady=(4, 7))
+        ).pack(fill="x", padx=10, pady=(0, 7))
 
     # ---- Card 3: Game Bridge (Kinect10.dll) ----
 
@@ -830,6 +836,8 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_enabled.set(cfg.menu_gestures_enabled)
         self.var_menu_focused.set(cfg.menu_only_when_focused)
         self.var_menu_chimes.set(cfg.menu_audio_chimes)
+        self.seg_menu_mode.set("Hand Cursor" if cfg.menu_control_mode == "cursor" else "Arrow Gestures")
+        self._update_menu_legend(cfg.menu_control_mode)
 
         self.ent_dir.delete(0, tk.END)
         self.ent_dir.insert(0, cfg.legacylab_dir)
@@ -954,6 +962,27 @@ class DirectKinectWindow(ctk.CTk):
 
     def _on_flip_toggle(self) -> None:
         self.engine.update_config({"flip_horizontal": bool(self.var_flip_h.get())})
+
+    def _update_menu_legend(self, mode: str) -> None:
+        if mode == "cursor":
+            txt = (
+                "Hold Out Right Hand  →  Move Cursor\n"
+                "Hold Steady (0.85s)  →  Click  ·  Clap  →  Click\n"
+                "T-Pose Both Arms Out (0.55s)  →  Backspace"
+            )
+        else:
+            txt = (
+                "Clap Hands  →  Enter   ·   T-Pose (0.55s)  →  Backspace\n"
+                "Right / Left Arm Out (0.5s)  →  → Right / ← Left\n"
+                "Right / Left Arm Up (0.5s)   →  ↑ Up / ↓ Down"
+            )
+        self.lbl_menu_legend.configure(text=txt)
+
+    def _on_menu_mode_change(self, val: str) -> None:
+        mode = "cursor" if "Cursor" in val else "arrows"
+        self.engine.update_config({"menu_control_mode": mode})
+        self._update_menu_legend(mode)
+        self._toast("Switched to Xbox-style Hand Cursor mode" if mode == "cursor" else "Switched to Arrow Gestures mode")
 
     def _on_menu_settings_toggle(self) -> None:
         self.engine.update_config({

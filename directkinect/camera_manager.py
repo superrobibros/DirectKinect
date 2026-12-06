@@ -486,6 +486,16 @@ class DirectKinectEngine:
             return cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)
 
         if menu_enabled and menu_fb is not None:
+            # Draw Xbox-style virtual hand cursor reticle + dwell-click progress ring
+            if menu_fb.mode == "cursor" and menu_fb.cursor_active and not menu_fb.paused:
+                cx = int(np.clip(menu_fb.cursor_x * COLOR_W, 14, COLOR_W - 14))
+                cy = int(np.clip(menu_fb.cursor_y * COLOR_H, 14, COLOR_H - 14))
+                cv2.circle(vis, (cx, cy), 18, (255, 224, 0), 2, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 5, (136, 46, 255), -1, cv2.LINE_AA)
+                if menu_fb.dwell_progress > 0.05:
+                    end_ang = int(360 * min(1.0, menu_fb.dwell_progress))
+                    cv2.ellipse(vis, (cx, cy), (22, 22), -90, 0, end_ang, (38, 212, 255), 4, cv2.LINE_AA)
+
             now_t = time.monotonic()
             if menu_fb.active_hold_label and menu_fb.active_hold_progress > 0.05:
                 txt = menu_fb.active_hold_label.encode("ascii", "ignore").decode("ascii").strip() or "HOLD"
@@ -553,6 +563,7 @@ class DirectKinectEngine:
                     show_skel = self.config.show_skeleton_overlay
                     show_sil = self.config.show_silhouette_overlay
                     menu_enabled = self.config.menu_gestures_enabled
+                    menu_mode = self.config.menu_control_mode
                     menu_focused_only = self.config.menu_only_when_focused
                     menu_chimes = self.config.menu_audio_chimes
 
@@ -631,10 +642,11 @@ class DirectKinectEngine:
                     silhouette_threshold=sil_thresh,
                 )
 
-                # Evaluate hands-free menu gestures (arrows, backspace, clap=enter)
+                # Evaluate hands-free menu gestures (Arrow Gestures OR Xbox Hand Cursor)
                 menu_fb = self._menu_nav.update(
                     pose.joints_3d if pose.tracked else None,
                     enabled=menu_enabled,
+                    mode=menu_mode,
                     only_when_focused=menu_focused_only,
                     audio_feedback=menu_chimes,
                 )

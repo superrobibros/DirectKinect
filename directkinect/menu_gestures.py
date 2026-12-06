@@ -1,20 +1,30 @@
-"""Hands-free body gesture navigation for Legacy Lab / Just Dance menus.
+"""Hands-free body menu navigation for Just Dance / Legacy Lab.
 
-Gestures (evaluated in true Kinect v1 3D coordinates where +X = dancer's right, +Y = up):
-- Clap hands together in front of chest            -> Enter
-- Cross arms in an "X" over chest (hold 0.3s)      -> Backspace
-- Extend RIGHT arm straight out right              -> Right Arrow (hold to repeat)
-- Extend LEFT arm straight out left                -> Left Arrow  (hold to repeat)
-- Raise RIGHT arm up (left hand down)              -> Up Arrow    (hold to repeat)
-- Raise LEFT arm up (right hand down)              -> Down Arrow  (hold to repeat)
-- Raise BOTH hands to head/above (hold 0.75s)      -> Pause / Resume Menu Control (Dance Mode)
-- Physical keyboard Escape/Backspace in Dance Mode -> Automatically resumes Menu Control
-- Physical keyboard F8                             -> Manual Pause / Resume toggle
+Supports two selectable modes (evaluated in true Kinect v1 3D space: +X = dancer's right, +Y = up):
+
+1. Arrow Gestures ("arrows"):
+   - Clap hands together in front of chest            -> Enter
+   - T-Pose (BOTH arms stretched out sides, 0.55 s)   -> Backspace (never collides with clap!)
+   - Right arm extended out right (hold 0.50 s)       -> Right Arrow (repeats every 0.50 s)
+   - Left arm extended out left (hold 0.50 s)         -> Left Arrow  (repeats every 0.50 s)
+   - Right arm raised high (hold 0.50 s)              -> Up Arrow    (repeats every 0.50 s)
+   - Left arm raised high (hold 0.50 s)               -> Down Arrow  (repeats every 0.50 s)
+
+2. Xbox-Style Hand Cursor ("cursor"):
+   - Hold out Right Hand                              -> Smoothly moves Windows mouse cursor
+   - Hold hand steady on target (0.85 s dwell)        -> Left Mouse Click (Xbox Kinect style!)
+   - Clap hands together in front of chest            -> Instant Left Mouse Click / Enter
+   - T-Pose (BOTH arms stretched out sides, 0.55 s)   -> Backspace
+
+Shared Controls (both modes):
+   - Both hands raised to head/above (0.80 s) or F8   -> Pause / Resume Menu Control (Dance Mode)
+   - Physical keyboard Esc / Backspace in Dance Mode  -> Automatically resumes Menu Control
 """
 
 from __future__ import annotations
 
 import ctypes
+import math
 import threading
 import time
 from ctypes import wintypes
@@ -52,25 +62,35 @@ VK_RIGHT = 0x27
 VK_DOWN = 0x28
 VK_F8 = 0x77
 
+INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
+
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 MAPVK_VK_TO_VSC = 0
 
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_ABSOLUTE = 0x8000
+
+SM_CXSCREEN = 0
+SM_CYSCREEN = 1
+
 EXTENDED_VKS = {VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN}
 
 ACTION_KEYS = {
-    "LEFT": (VK_LEFT, "← LEFT"),
-    "RIGHT": (VK_RIGHT, "RIGHT →"),
-    "UP": (VK_UP, "↑ UP"),
-    "DOWN": (VK_DOWN, "↓ DOWN"),
-    "ENTER": (VK_RETURN, "CLAP · ENTER"),
-    "BACK": (VK_BACK, "X-CROSS · BACK"),
+    "LEFT": (VK_LEFT, "LEFT ARROW"),
+    "RIGHT": (VK_RIGHT, "RIGHT ARROW"),
+    "UP": (VK_UP, "UP ARROW"),
+    "DOWN": (VK_DOWN, "DOWN ARROW"),
+    "ENTER": (VK_RETURN, "CLAP - ENTER"),
+    "BACK": (VK_BACK, "T-POSE - BACK"),
 }
 
 
 # -----------------------------------------------------------------------------
-# Win32 SendInput + Foreground Process Check + Physical Key Polling
+# Win32 SendInput (Keyboard + Mouse) + Foreground Window Helpers
 # -----------------------------------------------------------------------------
 
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
@@ -125,7 +145,15 @@ _user32.MapVirtualKeyW.restype = wintypes.UINT
 _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 _user32.GetAsyncKeyState.restype = ctypes.c_short
 
+_user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+_user32.GetSystemMetrics.restype = ctypes.c_int
+
+_user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+_user32.SetCursorPos.restype = wintypes.BOOL
+
 _user32.GetForegroundWindow.restype = wintypes.HWND
+_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+_user32.GetWindowRect.restype = wintypes.BOOL
 _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 _user32.GetWindowTextW.restype = ctypes.c_int
 _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -179,6 +207,22 @@ def is_legacylab_foreground() -> bool:
     return False
 
 
+def get_target_rect(use_foreground: bool) -> tuple[int, int, int, int]:
+    """Return (left, top, width, height) of target window or primary monitor."""
+    sw = max(1, int(_user32.GetSystemMetrics(SM_CXSCREEN)))
+    sh = max(1, int(_user32.GetSystemMetrics(SM_CYSCREEN)))
+    if use_foreground:
+        hwnd = _user32.GetForegroundWindow()
+        if hwnd:
+            rect = wintypes.RECT()
+            if _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                w = rect.right - rect.left
+                h = rect.bottom - rect.top
+                if w >= 320 and h >= 240:
+                    return int(rect.left), int(rect.top), int(w), int(h)
+    return 0, 0, sw, sh
+
+
 def send_game_key(vk: int, hold_sec: float = 0.045) -> None:
     """Inject a key press + release with hardware scan code + extended flag for DirectX games."""
     scan = _user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
@@ -196,12 +240,51 @@ def send_game_key(vk: int, hold_sec: float = 0.045) -> None:
     _user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
 
 
+def move_game_cursor(norm_x: float, norm_y: float, use_foreground_rect: bool = True) -> None:
+    """Move Windows mouse cursor smoothly across target window/screen."""
+    nx = float(np.clip(norm_x, 0.0, 1.0))
+    ny = float(np.clip(norm_y, 0.0, 1.0))
+    left, top, w, h = get_target_rect(use_foreground_rect)
+    px = int(round(left + nx * (w - 1)))
+    py = int(round(top + ny * (h - 1)))
+
+    sw = max(1, int(_user32.GetSystemMetrics(SM_CXSCREEN)))
+    sh = max(1, int(_user32.GetSystemMetrics(SM_CYSCREEN)))
+    abs_x = int(np.clip((px * 65535) / max(1, sw - 1), 0, 65535))
+    abs_y = int(np.clip((py * 65535) / max(1, sh - 1), 0, 65535))
+
+    _user32.SetCursorPos(px, py)
+    ev = INPUT(type=INPUT_MOUSE)
+    ev.union.mi = MOUSEINPUT(
+        dx=abs_x,
+        dy=abs_y,
+        mouseData=0,
+        dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+        time=0,
+        dwExtraInfo=0,
+    )
+    _user32.SendInput(1, ctypes.byref(ev), ctypes.sizeof(INPUT))
+
+
+def click_game_cursor(hold_sec: float = 0.045) -> None:
+    """Inject a real Left Mouse Click at the current cursor position."""
+    down = INPUT(type=INPUT_MOUSE)
+    down.union.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=MOUSEEVENTF_LEFTDOWN, time=0, dwExtraInfo=0)
+    up = INPUT(type=INPUT_MOUSE)
+    up.union.mi = MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=MOUSEEVENTF_LEFTUP, time=0, dwExtraInfo=0)
+    _user32.SendInput(1, ctypes.byref(down), ctypes.sizeof(INPUT))
+    if hold_sec > 0:
+        time.sleep(hold_sec)
+    _user32.SendInput(1, ctypes.byref(up), ctypes.sizeof(INPUT))
+
+
 def _play_chime_async(kind: str) -> None:
     if winsound is None:
         return
     tones = {
         "ARROW": [(780, 45)],
         "ENTER": [(980, 55), (1320, 75)],
+        "CLICK": [(1040, 50), (1400, 65)],
         "BACK": [(540, 65), (410, 80)],
         "PAUSE": [(660, 60), (440, 90)],
         "RESUME": [(520, 60), (880, 90)],
@@ -220,29 +303,45 @@ def _play_chime_async(kind: str) -> None:
 
 
 # -----------------------------------------------------------------------------
-# Gesture State Machine
+# Gesture + Xbox Hand Cursor State Machine
 # -----------------------------------------------------------------------------
 
 @dataclass
 class GestureFeedback:
     paused: bool = False
+    mode: str = "arrows"               # "arrows" | "cursor"
     active_hold_label: str = ""
     active_hold_progress: float = 0.0  # 0..1
     last_action: str = ""
     last_action_time: float = 0.0
     blocked_by_focus: bool = False
+    cursor_active: bool = False
+    cursor_x: float = 0.5              # 0..1 screen coords
+    cursor_y: float = 0.5              # 0..1 screen coords
+    dwell_progress: float = 0.0        # 0..1 hover-click ring progress
 
 
 class BodyMenuNavigator:
-    """Evaluates 3D Kinect v1 joints each frame and triggers menu key events."""
+    """Evaluates 3D Kinect v1 joints each frame for Arrow Gestures OR Xbox Hand Cursor."""
+
+    # Minimum hold times (seconds)
+    ARROW_HOLD_SEC = 0.50
+    ARROW_REPEAT_SEC = 0.50
+    TPOSE_BACK_HOLD_SEC = 0.55
+    PAUSE_TOGGLE_HOLD_SEC = 0.80
+    CURSOR_DWELL_CLICK_SEC = 0.85
 
     def __init__(
         self,
         key_sender: Optional[Callable[[int], None]] = None,
+        mouse_mover: Optional[Callable[[float, float, bool], None]] = None,
+        mouse_clicker: Optional[Callable[[], None]] = None,
         focus_checker: Optional[Callable[[], bool]] = None,
         key_state_checker: Optional[Callable[[int], bool]] = None,
     ) -> None:
         self._send_key = key_sender or (lambda vk: threading.Thread(target=send_game_key, args=(vk,), daemon=True).start())
+        self._move_mouse = mouse_mover or move_game_cursor
+        self._click_mouse = mouse_clicker or (lambda: threading.Thread(target=click_game_cursor, daemon=True).start())
         self._is_focused = focus_checker or is_legacylab_foreground
         self._is_key_down = key_state_checker or is_key_down
 
@@ -250,7 +349,7 @@ class BodyMenuNavigator:
         self._last_feedback = GestureFeedback()
         self._last_t: Optional[float] = None
 
-        # Keyboard state edges (for F8 toggle & Escape/Backspace auto-resume from Dance Mode)
+        # Keyboard state edges (F8 toggle & Esc/Backspace auto-resume from Dance Mode)
         self._prev_f8 = False
         self._prev_esc = False
         self._prev_back = False
@@ -260,28 +359,44 @@ class BodyMenuNavigator:
         self._clap_armed: bool = False
         self._last_clap_time: float = 0.0
 
-        # Arms-crossed Backspace leaky hold progress (0..1)
-        self._cross_progress: float = 0.0
+        # T-Pose Backspace leaky hold progress (0..1)
+        self._tpose_progress: float = 0.0
+        self._tpose_latched: bool = False
         self._last_back_time: float = 0.0
 
-        # Both-arms-up Dance Mode toggle leaky hold progress (0..1)
+        # Both-hands-up Dance Mode toggle leaky hold progress (0..1)
         self._both_up_progress: float = 0.0
         self._both_up_latched: bool = False
         self._last_toggle_time: float = 0.0
 
-        # Directional hold + repeat state
+        # Directional arrow leaky hold + repeat state
         self._dir_name: str = ""
-        self._dir_start: float = 0.0
+        self._dir_progress: float = 0.0
         self._dir_last_fire: float = 0.0
         self._dir_fired_initial: bool = False
 
+        # Xbox Hand Cursor smoothing & hover-dwell click state
+        self._cursor_x: float = 0.5
+        self._cursor_y: float = 0.5
+        self._cursor_initialized: bool = False
+        self._dwell_anchor_x: float = 0.5
+        self._dwell_anchor_y: float = 0.5
+        self._dwell_progress: float = 0.0
+        self._dwell_latched: bool = False
+        self._last_click_time: float = 0.0
+
     def reset(self) -> None:
         self._clap_armed = False
-        self._cross_progress = 0.0
+        self._tpose_progress = 0.0
+        self._tpose_latched = False
         self._both_up_progress = 0.0
         self._both_up_latched = False
         self._dir_name = ""
+        self._dir_progress = 0.0
         self._dir_fired_initial = False
+        self._cursor_initialized = False
+        self._dwell_progress = 0.0
+        self._dwell_latched = False
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -293,18 +408,15 @@ class BodyMenuNavigator:
         esc = self._is_key_down(VK_ESCAPE)
         back = self._is_key_down(VK_BACK)
 
-        # F8 always toggles Menu Mode <-> Dance Mode cleanly
         if f8 and not self._prev_f8:
             self.paused = not self.paused
             self.reset()
             fb.paused = self.paused
-            fb.last_action = "MENU PAUSED (F8)" if self.paused else "MENU RESUMED (F8)"
+            fb.last_action = "DANCE MODE (F8)" if self.paused else "MENU RESUMED (F8)"
             fb.last_action_time = t
             if audio_feedback:
                 _play_chime_async("PAUSE" if self.paused else "RESUME")
 
-        # If stuck/parked in Dance Mode and user manually quits a song via Escape or Backspace,
-        # automatically wake Menu Navigation back up!
         if self.paused and (t - self._last_injected_back_time) > 0.35:
             if (esc and not self._prev_esc) or (back and not self._prev_back):
                 self.paused = False
@@ -323,6 +435,7 @@ class BodyMenuNavigator:
         self,
         joints_3d: Optional[np.ndarray],
         enabled: bool,
+        mode: str = "arrows",
         only_when_focused: bool = True,
         audio_feedback: bool = True,
         now: Optional[float] = None,
@@ -331,10 +444,14 @@ class BodyMenuNavigator:
         dt = 0.033 if self._last_t is None else float(np.clip(t - self._last_t, 0.005, 0.20))
         self._last_t = t
 
+        mode = "cursor" if mode == "cursor" else "arrows"
         fb = GestureFeedback(
             paused=self.paused,
+            mode=mode,
             last_action=self._last_feedback.last_action,
             last_action_time=self._last_feedback.last_action_time,
+            cursor_x=self._cursor_x,
+            cursor_y=self._cursor_y,
         )
 
         if not enabled:
@@ -342,26 +459,24 @@ class BodyMenuNavigator:
             self._last_feedback = fb
             return fb
 
-        # Always check physical keyboard hotkeys/auto-resume even if dancer stepped away from camera
         self._poll_physical_keys(fb, t, audio_feedback)
 
         if joints_3d is None:
-            # Decay hold bars smoothly instead of hard-resetting on a 1-frame blip
             self._both_up_progress = max(0.0, self._both_up_progress - dt * 1.6)
-            self._cross_progress = max(0.0, self._cross_progress - dt * 2.5)
-            self._dir_name = ""
-            self._dir_fired_initial = False
+            self._tpose_progress = max(0.0, self._tpose_progress - dt * 2.0)
+            self._dir_progress = max(0.0, self._dir_progress - dt * 2.5)
+            self._dwell_progress = max(0.0, self._dwell_progress - dt * 2.5)
             self._last_feedback = fb
             return fb
 
-        # Require confident shoulders/spine/head (don't drop whole detector if one wrist clips top edge!)
         core_req = (J_SHOULDER_LEFT, J_SHOULDER_RIGHT, J_HEAD, J_SPINE)
         if any(joints_3d[i, 3] < 0.20 for i in core_req):
             self._both_up_progress = max(0.0, self._both_up_progress - dt * 1.6)
-            self._cross_progress = max(0.0, self._cross_progress - dt * 2.5)
+            self._tpose_progress = max(0.0, self._tpose_progress - dt * 2.0)
             self._last_feedback = fb
             return fb
 
+        hip_c = joints_3d[J_HIP_CENTER, :3]
         sh_l = joints_3d[J_SHOULDER_LEFT, :3]
         sh_r = joints_3d[J_SHOULDER_RIGHT, :3]
         sh_c = joints_3d[J_SHOULDER_CENTER, :3]
@@ -374,8 +489,9 @@ class BodyMenuNavigator:
 
         sh_w = float(max(0.24, np.linalg.norm(sh_r[:2] - sh_l[:2])))
 
-        # 1. Both hands raised to head/ear level OR higher (leaky 0.75s hold -> Pause / Resume Dance Mode)
-        # Works both for full overhead Y-pose AND "hands up" beside head so laptop webcams never clip it!
+        # ------------------------------------------------------------------
+        # 1. Both hands raised to head/above (0.80 s) -> Pause / Resume Dance Mode
+        # ------------------------------------------------------------------
         r_raised_for_toggle = (hr[1] >= head[1] - 0.08) or (el_r[1] >= sh_r[1] + 0.04 and hr[1] >= sh_c[1] + 0.14)
         l_raised_for_toggle = (hl[1] >= head[1] - 0.08) or (el_l[1] >= sh_l[1] + 0.04 and hl[1] >= sh_c[1] + 0.14)
         both_hands_down = (hr[1] < sh_c[1] + 0.02) and (hl[1] < sh_c[1] + 0.02)
@@ -385,10 +501,12 @@ class BodyMenuNavigator:
 
         if r_raised_for_toggle and l_raised_for_toggle:
             self._dir_name = ""
+            self._dir_progress = 0.0
             self._dir_fired_initial = False
-            self._cross_progress = 0.0
+            self._tpose_progress = 0.0
+            self._dwell_progress = 0.0
             if not self._both_up_latched and (t - self._last_toggle_time) >= 1.2:
-                self._both_up_progress = min(1.0, self._both_up_progress + dt / 0.75)
+                self._both_up_progress = min(1.0, self._both_up_progress + dt / self.PAUSE_TOGGLE_HOLD_SEC)
                 fb.active_hold_label = "RESUMING MENU..." if self.paused else "PAUSING (DANCE MODE)..."
                 fb.active_hold_progress = self._both_up_progress
                 if self._both_up_progress >= 1.0:
@@ -415,72 +533,156 @@ class BodyMenuNavigator:
             self._last_feedback = fb
             return fb
 
-        # 2. Check Clap -> ENTER
+        # ------------------------------------------------------------------
+        # 2. T-Pose (BOTH arms stretched out to sides, hold 0.55 s) -> BACKSPACE
+        #    Hands are maximally far apart (~1.2m), so it can NEVER collide with Clap!
+        # ------------------------------------------------------------------
+        r_out = (
+            (hr[0] - sh_r[0]) >= max(0.25, 0.74 * sh_w)
+            and abs(hr[1] - sh_r[1]) <= 0.28
+        )
+        l_out = (
+            (sh_l[0] - hl[0]) >= max(0.25, 0.74 * sh_w)
+            and abs(hl[1] - sh_l[1]) <= 0.28
+        )
+
+        if not r_out and not l_out:
+            self._tpose_latched = False
+
+        if r_out and l_out:
+            self._dir_name = ""
+            self._dir_progress = 0.0
+            self._dir_fired_initial = False
+            self._dwell_progress = 0.0
+            if not self._tpose_latched and (t - self._last_back_time) >= 1.0:
+                self._tpose_progress = min(1.0, self._tpose_progress + dt / self.TPOSE_BACK_HOLD_SEC)
+                fb.active_hold_label = "T-POSE -> BACKSPACE"
+                fb.active_hold_progress = self._tpose_progress
+                if self._tpose_progress >= 1.0:
+                    self._tpose_latched = True
+                    self._tpose_progress = 0.0
+                    self._last_back_time = t
+                    self._last_injected_back_time = t
+                    fb.active_hold_label = ""
+                    fb.active_hold_progress = 0.0
+                    self._fire_key_action("BACK", fb, t, only_when_focused, audio_feedback, chime="BACK")
+            self._last_feedback = fb
+            return fb
+        else:
+            self._tpose_progress = max(0.0, self._tpose_progress - dt * 2.2)
+
+        # ------------------------------------------------------------------
+        # 3. Clap in front of chest -> ENTER (Arrows mode) or Left Click (Cursor mode)
+        # ------------------------------------------------------------------
         hand_dist_2d = float(np.linalg.norm(hr[:2] - hl[:2]))
         hand_dist_3d = float(np.linalg.norm(hr - hl))
         hands_chest_band = (
             (spine[1] - 0.16) <= hl[1] <= (head[1] + 0.04)
             and (spine[1] - 0.16) <= hr[1] <= (head[1] + 0.04)
         )
-        not_crossed = (hr[0] - hl[0]) > -0.10
 
-        if hand_dist_2d >= max(0.24, 0.72 * sh_w):
+        if hand_dist_2d >= max(0.25, 0.75 * sh_w):
             self._clap_armed = True
 
         clap_now = (
             self._clap_armed
             and hands_chest_band
-            and not_crossed
             and hand_dist_2d <= max(0.13, 0.36 * sh_w)
             and hand_dist_3d <= max(0.22, 0.65 * sh_w)
-            and (t - self._last_clap_time) >= 0.65
+            and (t - self._last_clap_time) >= 0.70
         )
         if clap_now:
             self._clap_armed = False
             self._last_clap_time = t
-            self._cross_progress = 0.0
             self._dir_name = ""
-            self._fire_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="ENTER")
+            self._dir_progress = 0.0
+            self._dwell_progress = 0.0
+            if mode == "cursor":
+                self._fire_click(fb, t, only_when_focused, audio_feedback, label="CLAP - CLICK")
+            else:
+                self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="ENTER")
             self._last_feedback = fb
             return fb
 
-        # 3. Check Crossed Arms "X" on chest (leaky 0.32s hold) -> BACKSPACE
-        arms_crossed = (
-            hands_chest_band
-            and (hl[0] - hr[0]) >= max(0.12, 0.35 * sh_w)
-            and hl[0] > spine[0] + 0.03
-            and hr[0] < spine[0] - 0.03
-        )
-        if arms_crossed and (t - self._last_back_time) >= 0.95:
-            self._dir_name = ""
-            self._clap_armed = False
-            self._cross_progress = min(1.0, self._cross_progress + dt / 0.32)
-            fb.active_hold_label = "BACKSPACE"
-            fb.active_hold_progress = self._cross_progress
-            if self._cross_progress >= 1.0:
-                self._last_back_time = t
-                self._cross_progress = 0.0
-                self._last_injected_back_time = t
-                self._fire_action("BACK", fb, t, only_when_focused, audio_feedback, chime="BACK")
+        # ------------------------------------------------------------------
+        # 4A. XBOX-STYLE HAND CURSOR MODE
+        # ------------------------------------------------------------------
+        if mode == "cursor":
+            # Engage cursor whenever Right Hand is lifted above hip/waist (relaxed down at side disengages)
+            hand_engaged = hr[1] > (hip_c[1] + 0.08) and not r_raised_for_toggle
+            if hand_engaged:
+                # Comfortable virtual touch-box centered slightly right of right shoulder
+                # (allows reaching all 4 screen corners effortlessly without overstretching!)
+                box_w = max(0.54, 1.65 * sh_w)
+                box_h = max(0.42, 1.30 * sh_w)
+                center_x = sh_r[0] + 0.04
+                center_y = sh_r[1] - 0.04
+
+                raw_nx = float(np.clip((hr[0] - (center_x - box_w * 0.5)) / box_w, 0.0, 1.0))
+                raw_ny = float(np.clip(((center_y + box_h * 0.5) - hr[1]) / box_h, 0.0, 1.0))
+
+                if not self._cursor_initialized:
+                    self._cursor_x = raw_nx
+                    self._cursor_y = raw_ny
+                    self._dwell_anchor_x = raw_nx
+                    self._dwell_anchor_y = raw_ny
+                    self._cursor_initialized = True
+                else:
+                    # Adaptive smoothing: calm when hovering, snappy when moving across screen
+                    delta = math.hypot(raw_nx - self._cursor_x, raw_ny - self._cursor_y)
+                    if delta < 0.006:
+                        alpha = 0.10
+                    elif delta < 0.03:
+                        alpha = 0.28
+                    else:
+                        alpha = 0.55
+                    self._cursor_x += alpha * (raw_nx - self._cursor_x)
+                    self._cursor_y += alpha * (raw_ny - self._cursor_y)
+
+                fb.cursor_active = True
+                fb.cursor_x = self._cursor_x
+                fb.cursor_y = self._cursor_y
+
+                focused_ok = (not only_when_focused) or self._is_focused()
+                if focused_ok:
+                    self._move_mouse(self._cursor_x, self._cursor_y, only_when_focused)
+                else:
+                    fb.blocked_by_focus = True
+
+                # Dwell-to-Click: hold cursor steady within 4.5% screen radius for 0.85 s
+                drift = math.hypot(self._cursor_x - self._dwell_anchor_x, self._cursor_y - self._dwell_anchor_y)
+                if drift > 0.048:
+                    self._dwell_anchor_x = self._cursor_x
+                    self._dwell_anchor_y = self._cursor_y
+                    self._dwell_progress = 0.0
+                    self._dwell_latched = False
+                elif not self._dwell_latched and (t - self._last_click_time) >= 0.85:
+                    self._dwell_progress = min(1.0, self._dwell_progress + dt / self.CURSOR_DWELL_CLICK_SEC)
+                    fb.dwell_progress = self._dwell_progress
+                    if self._dwell_progress >= 0.15:
+                        fb.active_hold_label = "HOLD TO CLICK"
+                        fb.active_hold_progress = self._dwell_progress
+                    if self._dwell_progress >= 1.0:
+                        self._dwell_latched = True
+                        self._dwell_progress = 0.0
+                        self._last_click_time = t
+                        fb.dwell_progress = 0.0
+                        fb.active_hold_label = ""
+                        fb.active_hold_progress = 0.0
+                        self._fire_click(fb, t, only_when_focused, audio_feedback, label="POINT - CLICK")
+            else:
+                self._cursor_initialized = False
+                self._dwell_progress = 0.0
+                self._dwell_latched = False
+
             self._last_feedback = fb
             return fb
-        else:
-            self._cross_progress = max(0.0, self._cross_progress - dt * 3.0)
 
-        # 4. Directional Arrow Gestures (mutually exclusive)
-        # Single-arm UP/DOWN requires the OTHER hand to stay below shoulder level so lifting both
-        # arms for Pause/Resume never accidentally fires Up/Down!
+        # ------------------------------------------------------------------
+        # 4B. ARROW GESTURES MODE (0.50 s minimum hold for every directional pose!)
+        # ------------------------------------------------------------------
         r_high_single = (hr[1] >= head[1] - 0.02) and (hl[1] < sh_c[1] + 0.02)
         l_high_single = (hl[1] >= head[1] - 0.02) and (hr[1] < sh_c[1] + 0.02)
-
-        r_out = (
-            (hr[0] - sh_r[0]) >= max(0.26, 0.78 * sh_w)
-            and abs(hr[1] - sh_r[1]) <= 0.28
-        )
-        l_out = (
-            (sh_l[0] - hl[0]) >= max(0.26, 0.78 * sh_w)
-            and abs(hl[1] - sh_l[1]) <= 0.28
-        )
 
         detected_dir = ""
         if r_high_single and not l_out:
@@ -495,32 +697,32 @@ class BodyMenuNavigator:
         if detected_dir:
             if detected_dir != self._dir_name:
                 self._dir_name = detected_dir
-                self._dir_start = t
+                self._dir_progress = 0.0
                 self._dir_fired_initial = False
-            elapsed = t - self._dir_start
-            # Slightly longer initial hold for UP/DOWN (0.24s) so raising both arms never leaks an Up/Down press
-            init_delay = 0.24 if detected_dir in ("UP", "DOWN") else 0.16
             if not self._dir_fired_initial:
+                self._dir_progress = min(1.0, self._dir_progress + dt / self.ARROW_HOLD_SEC)
                 fb.active_hold_label = ACTION_KEYS[detected_dir][1]
-                fb.active_hold_progress = float(np.clip(elapsed / init_delay, 0.0, 1.0))
-                if elapsed >= init_delay:
+                fb.active_hold_progress = self._dir_progress
+                if self._dir_progress >= 1.0:
                     self._dir_fired_initial = True
                     self._dir_last_fire = t
-                    self._fire_action(detected_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
+                    self._fire_key_action(detected_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
             else:
                 fb.active_hold_label = ACTION_KEYS[detected_dir][1]
                 fb.active_hold_progress = 1.0
-                if (t - self._dir_last_fire) >= 0.48:
+                if (t - self._dir_last_fire) >= self.ARROW_REPEAT_SEC:
                     self._dir_last_fire = t
-                    self._fire_action(detected_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
+                    self._fire_key_action(detected_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
         else:
-            self._dir_name = ""
-            self._dir_fired_initial = False
+            self._dir_progress = max(0.0, self._dir_progress - dt * 3.0)
+            if self._dir_progress <= 0.01:
+                self._dir_name = ""
+                self._dir_fired_initial = False
 
         self._last_feedback = fb
         return fb
 
-    def _fire_action(
+    def _fire_key_action(
         self,
         action: str,
         fb: GestureFeedback,
@@ -532,7 +734,7 @@ class BodyMenuNavigator:
         vk, label = ACTION_KEYS[action]
         if only_when_focused and not self._is_focused():
             fb.blocked_by_focus = True
-            fb.last_action = f"{label} (focus Legacy Lab)"
+            fb.last_action = f"{label} (focus game)"
             fb.last_action_time = t
             return
 
@@ -541,3 +743,23 @@ class BodyMenuNavigator:
         fb.last_action_time = t
         if audio_feedback:
             _play_chime_async(chime)
+
+    def _fire_click(
+        self,
+        fb: GestureFeedback,
+        t: float,
+        only_when_focused: bool,
+        audio_feedback: bool,
+        label: str = "CLICK",
+    ) -> None:
+        if only_when_focused and not self._is_focused():
+            fb.blocked_by_focus = True
+            fb.last_action = f"{label} (focus game)"
+            fb.last_action_time = t
+            return
+
+        self._click_mouse()
+        fb.last_action = label
+        fb.last_action_time = t
+        if audio_feedback:
+            _play_chime_async("CLICK")

@@ -46,18 +46,30 @@ You can also click **Remove** next to any downloaded model to reclaim disk space
 
 ---
 
-## Hands-Free Body Menu Gestures
+## Hands-Free Body Menu Control
 
-| Gesture | Key Sent | Notes |
+Choose between **Arrow Gestures** or **Xbox-Style Hand Cursor** right inside **Body Menu Control**:
+
+### Arrow Gestures Mode (0.5 s hold prevents accidental triggers)
+| Gesture | Action | Notes |
 |---|---|---|
 | **Clap Hands** in front of chest | `Enter` | Edge-triggered (1 clap = 1 press) |
-| **Cross Arms (X)** over chest (0.3 s) | `Backspace` | Back / Cancel |
-| **Extend Right Arm** right | `→` Right Arrow | Hold to keep scrolling |
-| **Extend Left Arm** left | `←` Left Arrow | Hold to keep scrolling |
-| **Raise Right Arm** above head | `↑` Up Arrow | Keep left hand down |
-| **Raise Left Arm** above head | `↓` Down Arrow | Keep right hand down |
-| **Both Hands Up** (head level, 0.8 s) or **`F8`** | **Pause / Resume** | Toggles **Dance Mode** so moves don't trigger keys mid-song |
-| Physical **`Esc`** / **`Backspace`** | **Auto-Resume** | Automatically exits Dance Mode if you quit a song manually |
+| **T-Pose** (both arms out to sides, 0.55 s) | `Backspace` | Back / Cancel (never collides with Clap) |
+| **Extend Right / Left Arm** out (0.5 s) | `→` / `←` Arrow | Hold to keep scrolling |
+| **Raise Right / Left Arm** up (0.5 s) | `↑` / `↓` Arrow | Keep the other hand down |
+
+### Hand Cursor Mode (Xbox Kinect Style)
+| Gesture | Action |
+|---|---|
+| **Hold Out Right Hand** | Smoothly moves the mouse cursor across the game window |
+| **Hold Hand Steady (0.85 s)** or **Clap** | Left Click |
+| **T-Pose** (both arms out to sides, 0.55 s) | `Backspace` |
+
+### Shared Dance Mode Controls
+| Gesture / Key | Action |
+|---|---|
+| **Both Hands Up** (head level, 0.8 s) or **`F8`** | Pause / Resume **Dance Mode** so moves don't trigger menus mid-song |
+| Physical **`Esc`** / **`Backspace`** | Automatically exits Dance Mode if you quit a song manually |
 
 ---
 

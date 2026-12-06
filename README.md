@@ -9,7 +9,7 @@ A lightweight native Windows **virtual Kinect v1 (`Kinect10.dll`)** emulator pow
   - Auto-generates a local self-signed HTTPS certificate with LAN IP SANs so iOS Safari and Android Chrome allow `getUserMedia()`.
   - **60 FPS Low-Delay Mode** with WebP/JPEG tight compression (~3–8 KB/frame), uncropped full-sensor FOV, multi-lens selector (`Front / Back`, `Next Lens`), hardware zoom slider, Screen Wake Lock, and battery-saving dim overlay.
 - **Hands-Free Body Menu Control**: Navigate game menus from across the room without touching a keyboard, with built-in **Dance Mode Pause/Resume** and **game focus guard**.
-- **Clean-Room x64 `Kinect10.dll` Bridge**: Open-source C++ virtual Kinect v1 sensor (`bridge/Kinect10.cpp`) outputting 20-joint 3D skeletons, 640×480 BGRA color frames, and 320×240 depth+player-index silhouettes at 60 Hz, with 1-click install, automatic backup, and restore.
+- **Clean-Room x64 `Kinect10.dll` Bridge**: Open-source C++ virtual Kinect v1 sensor (`bridge/Kinect10.cpp`) outputting 20-joint 3D skeletons, 640×480 BGRA color frames, and 320×240 depth+player-index silhouettes at 60 Hz, with 1-click install/update, automatic backup, restore, and optional **auto-start when the game launches** (zero background daemon overhead).
 
 ---
 
@@ -40,6 +40,7 @@ You can also click **Remove** next to any downloaded model to reclaim disk space
 
 ### 4. Connect Your Game
 1. In **Game Bridge (Kinect10.dll)**, browse to your game folder (e.g. Legacy Lab) and click **Install DirectKinect DLL** (with the game closed — any existing `Kinect10.dll` is automatically backed up).
+   - Optionally toggle **Auto-start DirectKinect when game launches** so `Kinect10.dll` launches DirectKinect automatically whenever you open the game (with zero idle background process when you aren't playing).
 2. Select **PC Webcam** or **Phone (Wi-Fi)**:
    - For **Phone (Wi-Fi)**, click **Firewall** once (or run `fix_firewall.bat`) to allow TCP port `8766` through Windows Defender Firewall, then scan the QR code and accept the local self-signed HTTPS warning (**Advanced → Proceed**).
 3. Launch your game and dance!

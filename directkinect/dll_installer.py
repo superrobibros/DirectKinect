@@ -32,9 +32,10 @@ def inspect_legacylab(legacylab_dir: str) -> dict:
         if source_ready and _sha256(target_dll) == _sha256(BRIDGE_DLL_PATH):
             dll_status = "directkinect"
         else:
-            # Check if it's the existing LegacyWebcamKinectPose bridge
             raw = target_dll.read_bytes()
-            if b"LegacyWebcamKinectPose" in raw or b"L\x00e\x00g\x00a\x00c\x00y\x00W\x00e\x00b\x00c\x00a\x00m" in raw:
+            if b"DirectKinect-Virtual-Sensor" in raw or b"D\x00i\x00r\x00e\x00c\x00t\x00K\x00i\x00n\x00e\x00c\x00t\x00" in raw:
+                dll_status = "outdated_directkinect"
+            elif b"LegacyWebcamKinectPose" in raw or b"L\x00e\x00g\x00a\x00c\x00y\x00W\x00e\x00b\x00c\x00a\x00m" in raw:
                 dll_status = "compatible_external"
             else:
                 dll_status = "other"

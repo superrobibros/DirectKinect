@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -61,6 +62,7 @@ class AppConfig:
     https_port: int = 8766
     preferred_lan_ip: str = ""
     legacylab_dir: str = DEFAULT_LEGACYLAB_DIR
+    auto_launch_with_game: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -81,3 +83,34 @@ class AppConfig:
 
     def save(self) -> None:
         CONFIG_PATH.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+
+
+def sync_autolaunch_ini(enabled: bool) -> Path:
+    """Write %LOCALAPPDATA%\\DirectKinect\\autolaunch.ini read by Kinect10.dll when the game starts."""
+    local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    ini_dir = Path(local_app_data) / "DirectKinect"
+    ini_dir.mkdir(parents=True, exist_ok=True)
+    ini_path = ini_dir / "autolaunch.ini"
+
+    if getattr(sys, "frozen", False):
+        exe = str(Path(sys.executable).resolve())
+        script = ""
+        cwd = str(BASE_DIR)
+    else:
+        py_exe = Path(sys.executable).resolve()
+        pyw = py_exe.parent / "pythonw.exe"
+        runner = pyw if pyw.is_file() else py_exe
+        exe = str(runner)
+        script = str((BASE_DIR / "run.py").resolve())
+        cwd = str(BASE_DIR)
+
+    content = (
+        "[DirectKinect]\r\n"
+        f"enabled={'1' if enabled else '0'}\r\n"
+        f"exe={exe}\r\n"
+        f"script={script}\r\n"
+        f"cwd={cwd}\r\n"
+    )
+    # UTF-16 LE with BOM is natively supported by Win32 GetPrivateProfile*W (including non-ASCII paths)
+    ini_path.write_text(content, encoding="utf-16")
+    return ini_path

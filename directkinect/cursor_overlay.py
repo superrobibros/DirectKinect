@@ -1,12 +1,14 @@
 """Floating click-through Xbox Kinect-style hand cursor ring overlay for Windows.
 
 Renders a lightweight 96x96 transparent topmost ring over the active game window
-without ever stealing focus or intercepting clicks/keys.
+without ever stealing focus or intercepting clicks/keys. Uses pure vector polygons
+(never font glyphs) so icons stay bright crisp white on transparent layered windows.
 """
 
 from __future__ import annotations
 
 import ctypes
+import math
 import tkinter as tk
 
 from .menu_gestures import get_target_rect
@@ -20,15 +22,6 @@ WS_EX_TOOLWINDOW = 0x00000080
 TRANSPARENT_KEY = "#010101"
 RING_SIZE = 96
 
-ZONE_ICONS = {
-    "LEFT": "◀",
-    "RIGHT": "▶",
-    "UP": "▲",
-    "DOWN": "▼",
-    "SELECT": "★",
-    "BACK": "⌫",
-}
-
 
 def _apply_clickthrough(hwnd: int) -> None:
     try:
@@ -40,6 +33,15 @@ def _apply_clickthrough(hwnd: int) -> None:
         set_wl(hwnd, GWL_EXSTYLE, style)
     except Exception:
         pass
+
+
+def _star_points(cx: float, cy: float, r_outer: float, r_inner: float) -> list[float]:
+    pts: list[float] = []
+    for i in range(10):
+        ang = math.radians(-90 + i * 36)
+        r = r_outer if i % 2 == 0 else r_inner
+        pts.extend([cx + r * math.cos(ang), cy + r * math.sin(ang)])
+    return pts
 
 
 class FloatingCursorOverlay:
@@ -66,7 +68,6 @@ class FloatingCursorOverlay:
         self._win.update_idletasks()
         hwnd = self._win.winfo_id()
         _apply_clickthrough(hwnd)
-        # Also apply to parent frame handle if Tk wrapped it
         try:
             parent_hwnd = ctypes.windll.user32.GetParent(hwnd)
             if parent_hwnd:
@@ -82,6 +83,35 @@ class FloatingCursorOverlay:
             self._win.withdraw()
             self._visible = False
 
+    def _draw_center_icon(self, c: tk.Canvas, zone: str) -> None:
+        cx = cy = RING_SIZE // 2
+        if zone == "RIGHT":
+            c.create_polygon(cx - 10, cy - 13, cx + 15, cy, cx - 10, cy + 13, fill="#FFFFFF", outline="#00E0FF", width=1)
+        elif zone == "LEFT":
+            c.create_polygon(cx + 10, cy - 13, cx - 15, cy, cx + 10, cy + 13, fill="#FFFFFF", outline="#00E0FF", width=1)
+        elif zone == "UP":
+            c.create_polygon(cx, cy - 15, cx + 13, cy + 10, cx - 13, cy + 10, fill="#FFFFFF", outline="#00E0FF", width=1)
+        elif zone == "DOWN":
+            c.create_polygon(cx, cy + 15, cx + 13, cy - 10, cx - 13, cy - 10, fill="#FFFFFF", outline="#00E0FF", width=1)
+        elif zone == "SELECT":
+            # Bright Megastar Gold & White 5-point star
+            c.create_polygon(_star_points(cx, cy, 16, 7), fill="#FFD426", outline="#FFFFFF", width=2)
+        elif zone == "BACK":
+            # Crisp white left-pointing return arrow
+            c.create_polygon(
+                cx - 16, cy,
+                cx - 3, cy - 12,
+                cx - 3, cy - 5,
+                cx + 15, cy - 5,
+                cx + 15, cy + 5,
+                cx - 3, cy + 5,
+                cx - 3, cy + 12,
+                fill="#FFFFFF",
+                outline="",
+            )
+        else:
+            c.create_oval(cx - 7, cy - 7, cx + 7, cy + 7, fill="#FFFFFF", outline="")
+
     def update_ring(
         self,
         visible: bool,
@@ -96,7 +126,6 @@ class FloatingCursorOverlay:
             return
 
         left, top, w, h = get_target_rect(use_foreground_rect)
-        # Inset slightly from screen edges so the 96px ring is always fully visible
         pad = RING_SIZE // 2 + 8
         px = int(left + pad + max(0.0, min(1.0, norm_x)) * max(1, w - 2 * pad)) - RING_SIZE // 2
         py = int(top + pad + max(0.0, min(1.0, norm_y)) * max(1, h - 2 * pad)) - RING_SIZE // 2
@@ -105,7 +134,6 @@ class FloatingCursorOverlay:
             self._win.deiconify()
             self._win.attributes("-topmost", True)
             self._visible = True
-            # Re-assert click-through after deiconify
             try:
                 _apply_clickthrough(self._win.winfo_id())
             except Exception:
@@ -116,11 +144,11 @@ class FloatingCursorOverlay:
         c = self._canvas
         c.delete("all")
 
-        # Deep plum core disc + Just Dance neon border
+        # Deep violet stage disc + vibrant Just Dance neon ring
         ring_col = "#FF2E88" if zone == "SELECT" else ("#FF4D6D" if zone == "BACK" else "#00E0FF")
-        c.create_oval(16, 16, 80, 80, fill="#1E0C38", outline=ring_col, width=4)
+        c.create_oval(16, 16, 80, 80, fill="#240E45", outline=ring_col, width=4)
 
-        # Megastar Gold radial dwell / hold fill arc
+        # Megastar Gold radial hold/dwell fill arc
         prog = max(0.0, min(1.0, float(progress)))
         if prog > 0.03:
             extent = -int(359 * prog)
@@ -133,14 +161,7 @@ class FloatingCursorOverlay:
                 width=7,
             )
 
-        icon = ZONE_ICONS.get(zone, "●")
-        c.create_text(
-            RING_SIZE // 2,
-            RING_SIZE // 2,
-            text=icon,
-            fill="#FFFFFF",
-            font=("Segoe UI", 22, "bold"),
-        )
+        self._draw_center_icon(c, zone)
 
     def destroy(self) -> None:
         try:

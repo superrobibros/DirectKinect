@@ -195,6 +195,7 @@ static_assert(sizeof(SharedImageV1) == 0x13EC20, "SharedImageV1 size mismatch");
 static LARGE_INTEGER g_qpcFreq = {};
 static LARGE_INTEGER g_qpcStart = {};
 static LONG          g_initOnce = 0;
+static LONG          g_autoLaunchAttempted = 0;
 
 static uint64_t GetUnixTimeMs() {
     FILETIME ft;
@@ -1039,6 +1040,75 @@ static void EnsureInitialized() {
     }
 }
 
+static void TryAutoLaunchHost() {
+    if (InterlockedCompareExchange(&g_autoLaunchAttempted, 1, 0) != 0) {
+        return;
+    }
+
+    // If DirectKinect is already running, do nothing
+    HANDLE hMtx = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\DirectKinectAppRunning");
+    if (hMtx) {
+        CloseHandle(hMtx);
+        return;
+    }
+
+    wchar_t localAppData[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH - 40) {
+        return;
+    }
+
+    wchar_t iniPath[MAX_PATH] = {};
+    _snwprintf_s(iniPath, MAX_PATH, _TRUNCATE, L"%s\\DirectKinect\\autolaunch.ini", localAppData);
+
+    UINT enabled = GetPrivateProfileIntW(L"DirectKinect", L"enabled", 0, iniPath);
+    if (enabled == 0) {
+        return;
+    }
+
+    wchar_t exeBuf[MAX_PATH] = {};
+    wchar_t scriptBuf[MAX_PATH] = {};
+    wchar_t cwdBuf[MAX_PATH] = {};
+    GetPrivateProfileStringW(L"DirectKinect", L"exe", L"", exeBuf, MAX_PATH, iniPath);
+    GetPrivateProfileStringW(L"DirectKinect", L"script", L"", scriptBuf, MAX_PATH, iniPath);
+    GetPrivateProfileStringW(L"DirectKinect", L"cwd", L"", cwdBuf, MAX_PATH, iniPath);
+    if (exeBuf[0] == L'\0') {
+        return;
+    }
+
+    wchar_t cmdBuf[1024] = {};
+    if (scriptBuf[0] != L'\0') {
+        _snwprintf_s(cmdBuf, 1024, _TRUNCATE, L"\"%s\" \"%s\"", exeBuf, scriptBuf);
+    } else {
+        _snwprintf_s(cmdBuf, 1024, _TRUNCATE, L"\"%s\"", exeBuf);
+    }
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+    const wchar_t* cwdPtr = (cwdBuf[0] != L'\0') ? cwdBuf : nullptr;
+
+    BOOL ok = CreateProcessW(
+        exeBuf,
+        cmdBuf,
+        nullptr,
+        nullptr,
+        FALSE,
+        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+        nullptr,
+        cwdPtr,
+        &si,
+        &pi
+    );
+    if (ok) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        LogMsg("[DirectKinect] Auto-launched DirectKinect host app");
+    } else {
+        LogMsg("[DirectKinect] Auto-launch failed (err=%lu)", GetLastError());
+    }
+}
+
 // -----------------------------------------------------------------------------
 // Exported Kinect v1 C API
 // -----------------------------------------------------------------------------
@@ -1047,6 +1117,7 @@ extern "C" {
 
 HRESULT WINAPI NuiGetSensorCount(int* pCount) {
     EnsureInitialized();
+    TryAutoLaunchHost();
     if (!pCount) return E_POINTER;
     *pCount = 1;
     return S_OK;
@@ -1054,6 +1125,7 @@ HRESULT WINAPI NuiGetSensorCount(int* pCount) {
 
 HRESULT WINAPI NuiCreateSensorByIndex(int index, INuiSensor** ppNuiSensor) {
     EnsureInitialized();
+    TryAutoLaunchHost();
     if (!ppNuiSensor) return E_POINTER;
     if (index != 0) {
         *ppNuiSensor = nullptr;
@@ -1067,6 +1139,7 @@ HRESULT WINAPI NuiCreateSensorByIndex(int index, INuiSensor** ppNuiSensor) {
 
 HRESULT WINAPI NuiCreateSensorById(const OLECHAR*, INuiSensor** ppNuiSensor) {
     EnsureInitialized();
+    TryAutoLaunchHost();
     if (!ppNuiSensor) return E_POINTER;
     g_sensor->AddRef();
     *ppNuiSensor = g_sensor;

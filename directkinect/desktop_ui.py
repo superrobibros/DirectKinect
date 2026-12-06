@@ -11,6 +11,7 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from .camera_manager import DirectKinectEngine, list_webcams
+from .config import sync_autolaunch_ini
 from .cursor_overlay import FloatingCursorOverlay
 from .dll_installer import inspect_legacylab, install_dll, restore_dll
 from .net_tls import make_qr_pil, request_firewall_allow
@@ -683,6 +684,17 @@ class DirectKinectWindow(ctk.CTk):
             command=self._on_restore_dll,
         )
 
+        self.var_autolaunch = tk.BooleanVar(value=self.engine.config.auto_launch_with_game)
+        ctk.CTkSwitch(
+            card,
+            text="Auto-start DirectKinect when game launches",
+            variable=self.var_autolaunch,
+            progress_color=JD_GREEN,
+            button_color=TEXT_WHITE,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._on_autolaunch_toggle,
+        ).pack(anchor="w", padx=14, pady=(0, 12))
+
     # ---- Card 4: Tracking & Calibration ----
 
     def _build_calibration_card(self, parent) -> None:
@@ -852,6 +864,7 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_focused.set(cfg.menu_only_when_focused)
         self.var_menu_chimes.set(cfg.menu_audio_chimes)
         self.var_menu_overlay.set(cfg.menu_cursor_overlay)
+        self.var_autolaunch.set(cfg.auto_launch_with_game)
         self.seg_menu_mode.set("Hand Cursor" if cfg.menu_control_mode == "cursor" else "Arrow Gestures")
         self._update_menu_legend(cfg.menu_control_mode)
 
@@ -1039,6 +1052,9 @@ class DirectKinectWindow(ctk.CTk):
         elif st == "directkinect":
             self.lbl_dll_status.configure(text="★  DirectKinect Kinect10.dll Ready", text_color=JD_GREEN)
             self.btn_install_dll.configure(text="Reinstall DirectKinect DLL")
+        elif st == "outdated_directkinect":
+            self.lbl_dll_status.configure(text="★  Newer DirectKinect DLL Available", text_color=JD_GOLD)
+            self.btn_install_dll.configure(text="Update DirectKinect DLL")
         elif st == "compatible_external":
             self.lbl_dll_status.configure(text="✓  Compatible Bridge DLL Detected", text_color=JD_CYAN)
             self.btn_install_dll.configure(text="Upgrade to DirectKinect DLL")
@@ -1062,6 +1078,19 @@ class DirectKinectWindow(ctk.CTk):
         res = restore_dll(path)
         self._toast(res.get("message", ""))
         self._refresh_dll_status()
+
+    def _on_autolaunch_toggle(self) -> None:
+        enabled = bool(self.var_autolaunch.get())
+        self.engine.update_config({"auto_launch_with_game": enabled})
+        sync_autolaunch_ini(enabled)
+        if enabled:
+            info = inspect_legacylab(self.engine.config.legacylab_dir)
+            if info["dll_status"] != "directkinect":
+                self._toast("Auto-start ON! Click 'Update DirectKinect DLL' (with game closed) to activate.")
+            else:
+                self._toast("Auto-start ON — DirectKinect will open automatically when Legacy Lab launches!")
+        else:
+            self._toast("Auto-start with game disabled.")
 
     # ------------------------------------------------------------------
     # Live UI Ticks (30 FPS Preview + 3 Hz Status)

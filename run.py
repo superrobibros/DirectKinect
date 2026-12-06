@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import sys
 
@@ -17,10 +18,20 @@ os.environ.setdefault("GLOG_minloglevel", "2")
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 from directkinect.camera_manager import DirectKinectEngine
-from directkinect.config import AppConfig
+from directkinect.config import AppConfig, sync_autolaunch_ini
 from directkinect.desktop_ui import DirectKinectWindow
 from directkinect.net_tls import discover_lan_ips, ensure_tls_cert
 from directkinect.server import PhoneCameraServer
+
+
+def _acquire_running_mutex():
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        return k32.CreateMutexW(None, False, "Local\\DirectKinectAppRunning")
+    except Exception:
+        return None
 
 
 def main() -> None:
@@ -28,9 +39,17 @@ def main() -> None:
     parser.add_argument("--https-port", type=int, default=None, help="Override Phone Camera HTTPS port")
     args = parser.parse_args()
 
+    running_mutex = _acquire_running_mutex()
+
     cfg = AppConfig.load()
     if args.https_port:
         cfg.https_port = args.https_port
+
+    # Keep %LOCALAPPDATA%\DirectKinect\autolaunch.ini synced with current executable path
+    try:
+        sync_autolaunch_ini(cfg.auto_launch_with_game)
+    except Exception:
+        pass
 
     lan_ips = discover_lan_ips()
     ip_list = [x["ip"] for x in lan_ips]
@@ -53,6 +72,11 @@ def main() -> None:
     finally:
         phone_server.stop()
         engine.stop()
+        if running_mutex:
+            try:
+                ctypes.windll.kernel32.CloseHandle(running_mutex)
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

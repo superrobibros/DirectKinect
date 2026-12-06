@@ -58,12 +58,13 @@ Choose between **Arrow Gestures** or **Xbox-Style Hand Cursor** right inside **B
 | **Extend Right / Left Arm** out (0.5 s) | `→` / `←` Arrow | Hold to keep scrolling |
 | **Raise Right / Left Arm** up (0.5 s) | `↑` / `↓` Arrow | Keep the other hand down |
 
-### Hand Cursor Mode (Xbox Kinect Style)
+### Hand Cursor Mode (Xbox Kinect Style — Works With Keyboard-Only Menus!)
 | Gesture | Action |
 |---|---|
-| **Hold Out Right Hand** | Smoothly moves the mouse cursor across the game window |
-| **Hold Hand Steady (0.85 s)** or **Clap** | Left Click |
-| **T-Pose** (both arms out to sides, 0.55 s) | `Backspace` |
+| **Hold Out Right Hand** | Activates the floating click-through Xbox Kinect cursor ring over the game |
+| **Aim Hand Left / Right / Up / Down (0.5 s)** | Sends `←` / `→` / `↑` / `↓` Arrow Keys (repeats while aimed) |
+| **Hold Hand Steady in Center (0.85 s)** or **Clap** | Sends `Enter` (Select) |
+| **T-Pose** (both arms out to sides, 0.55 s) | Sends `Backspace` |
 
 ### Shared Dance Mode Controls
 | Gesture / Key | Action |

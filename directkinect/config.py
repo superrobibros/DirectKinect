@@ -54,6 +54,7 @@ class AppConfig:
     show_silhouette_overlay: bool = False
     menu_gestures_enabled: bool = True
     menu_control_mode: str = "arrows"  # "arrows" | "cursor"
+    menu_cursor_overlay: bool = True
     menu_only_when_focused: bool = True
     menu_audio_chimes: bool = True
     http_port: int = 8765

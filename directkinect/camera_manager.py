@@ -176,6 +176,11 @@ class DirectKinectEngine:
             "download_error": "",
             "menu_paused": False,
             "menu_last_action": "",
+            "cursor_active": False,
+            "cursor_x": 0.5,
+            "cursor_y": 0.5,
+            "cursor_zone": "",
+            "cursor_progress": 0.0,
         }
         self._stats["model_loaded"] = self._tracker.is_loaded
         self._stats["backend_label"] = self._tracker.backend_label
@@ -486,15 +491,18 @@ class DirectKinectEngine:
             return cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)
 
         if menu_enabled and menu_fb is not None:
-            # Draw Xbox-style virtual hand cursor reticle + dwell-click progress ring
+            # Draw Xbox-style virtual hand cursor reticle + directional zone halo + hold/dwell ring
             if menu_fb.mode == "cursor" and menu_fb.cursor_active and not menu_fb.paused:
-                cx = int(np.clip(menu_fb.cursor_x * COLOR_W, 14, COLOR_W - 14))
-                cy = int(np.clip(menu_fb.cursor_y * COLOR_H, 14, COLOR_H - 14))
-                cv2.circle(vis, (cx, cy), 18, (255, 224, 0), 2, cv2.LINE_AA)
-                cv2.circle(vis, (cx, cy), 5, (136, 46, 255), -1, cv2.LINE_AA)
+                # Subtle center select circle on preview so user sees center vs directional aim zones
+                cv2.circle(vis, (COLOR_W // 2, COLOR_H // 2), int(COLOR_W * 0.22), (120, 60, 180), 1, cv2.LINE_AA)
+                cx = int(np.clip(menu_fb.cursor_x * COLOR_W, 18, COLOR_W - 18))
+                cy = int(np.clip(menu_fb.cursor_y * COLOR_H, 18, COLOR_H - 18))
+                ring_col = (136, 46, 255) if menu_fb.cursor_zone == "SELECT" else (255, 224, 0)
+                cv2.circle(vis, (cx, cy), 19, ring_col, 3, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 5, (255, 255, 255), -1, cv2.LINE_AA)
                 if menu_fb.dwell_progress > 0.05:
                     end_ang = int(360 * min(1.0, menu_fb.dwell_progress))
-                    cv2.ellipse(vis, (cx, cy), (22, 22), -90, 0, end_ang, (38, 212, 255), 4, cv2.LINE_AA)
+                    cv2.ellipse(vis, (cx, cy), (24, 24), -90, 0, end_ang, (38, 212, 255), 4, cv2.LINE_AA)
 
             now_t = time.monotonic()
             if menu_fb.active_hold_label and menu_fb.active_hold_progress > 0.05:
@@ -693,6 +701,11 @@ class DirectKinectEngine:
                         "frames_published": frames_published,
                         "menu_paused": menu_fb.paused,
                         "menu_last_action": menu_fb.last_action,
+                        "cursor_active": menu_fb.cursor_active,
+                        "cursor_x": menu_fb.cursor_x,
+                        "cursor_y": menu_fb.cursor_y,
+                        "cursor_zone": menu_fb.cursor_zone,
+                        "cursor_progress": menu_fb.dwell_progress,
                     })
             except Exception as exc:
                 self._webcam_error = f"Camera error: {exc}"

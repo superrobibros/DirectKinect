@@ -11,6 +11,7 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from .camera_manager import DirectKinectEngine, list_webcams
+from .cursor_overlay import FloatingCursorOverlay
 from .dll_installer import inspect_legacylab, install_dll, restore_dll
 from .net_tls import make_qr_pil, request_firewall_allow
 from .server import PhoneCameraServer
@@ -68,6 +69,7 @@ class DirectKinectWindow(ctk.CTk):
         self.configure(fg_color=BG_STAGE)
 
         self._build_layout()
+        self._cursor_overlay = FloatingCursorOverlay(self)
         self._sync_controls_from_config()
         self._refresh_webcams_async()
         self._refresh_dll_status()
@@ -501,6 +503,7 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_enabled = tk.BooleanVar(value=self.engine.config.menu_gestures_enabled)
         self.var_menu_focused = tk.BooleanVar(value=self.engine.config.menu_only_when_focused)
         self.var_menu_chimes = tk.BooleanVar(value=self.engine.config.menu_audio_chimes)
+        self.var_menu_overlay = tk.BooleanVar(value=self.engine.config.menu_cursor_overlay)
 
         ctk.CTkSwitch(
             card,
@@ -546,6 +549,18 @@ class DirectKinectWindow(ctk.CTk):
             opts_row,
             text="Chimes",
             variable=self.var_menu_chimes,
+            fg_color=JD_PINK,
+            hover_color=JD_PINK_HOVER,
+            border_color=BORDER_BRIGHT,
+            checkbox_width=17,
+            checkbox_height=17,
+            font=ctk.CTkFont(size=11),
+            command=self._on_menu_settings_toggle,
+        ).pack(side="left", padx=(0, 10))
+        ctk.CTkCheckBox(
+            opts_row,
+            text="Ring HUD",
+            variable=self.var_menu_overlay,
             fg_color=JD_PINK,
             hover_color=JD_PINK_HOVER,
             border_color=BORDER_BRIGHT,
@@ -836,6 +851,7 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_enabled.set(cfg.menu_gestures_enabled)
         self.var_menu_focused.set(cfg.menu_only_when_focused)
         self.var_menu_chimes.set(cfg.menu_audio_chimes)
+        self.var_menu_overlay.set(cfg.menu_cursor_overlay)
         self.seg_menu_mode.set("Hand Cursor" if cfg.menu_control_mode == "cursor" else "Arrow Gestures")
         self._update_menu_legend(cfg.menu_control_mode)
 
@@ -966,9 +982,9 @@ class DirectKinectWindow(ctk.CTk):
     def _update_menu_legend(self, mode: str) -> None:
         if mode == "cursor":
             txt = (
-                "Hold Out Right Hand  →  Move Cursor\n"
-                "Hold Steady (0.85s)  →  Click  ·  Clap  →  Click\n"
-                "T-Pose Both Arms Out (0.55s)  →  Backspace"
+                "Hold Out Right Hand  →  Aim Floating Cursor Ring\n"
+                "Aim L/R/U/D (0.5s)  →  Arrow Keys (repeats)\n"
+                "Hold Center (0.85s) or Clap  →  Enter  ·  T-Pose → Back"
             )
         else:
             txt = (
@@ -989,6 +1005,7 @@ class DirectKinectWindow(ctk.CTk):
             "menu_gestures_enabled": bool(self.var_menu_enabled.get()),
             "menu_only_when_focused": bool(self.var_menu_focused.get()),
             "menu_audio_chimes": bool(self.var_menu_chimes.get()),
+            "menu_cursor_overlay": bool(self.var_menu_overlay.get()),
         })
 
     def _on_menu_pause_toggle(self) -> None:
@@ -1083,6 +1100,25 @@ class DirectKinectWindow(ctk.CTk):
                     pil_img = pil_img.resize((tw, th), Image.Resampling.BILINEAR)
                 self._preview_photo = ImageTk.PhotoImage(image=pil_img)
                 self.video_label.configure(image=self._preview_photo)
+
+            # Update floating click-through Xbox Kinect cursor ring at 30 FPS
+            cfg = self.engine.config
+            st = self.engine.get_status()
+            show_ring = (
+                cfg.menu_gestures_enabled
+                and cfg.menu_control_mode == "cursor"
+                and cfg.menu_cursor_overlay
+                and not st.get("menu_paused", False)
+                and bool(st.get("cursor_active", False))
+            )
+            self._cursor_overlay.update_ring(
+                visible=show_ring,
+                norm_x=float(st.get("cursor_x", 0.5)),
+                norm_y=float(st.get("cursor_y", 0.5)),
+                zone=str(st.get("cursor_zone", "")),
+                progress=float(st.get("cursor_progress", 0.0)),
+                use_foreground_rect=cfg.menu_only_when_focused,
+            )
         except Exception:
             pass
         self.after(30, self._tick_preview)
@@ -1228,6 +1264,7 @@ class DirectKinectWindow(ctk.CTk):
     def _on_close(self) -> None:
         self._closing = True
         try:
+            self._cursor_overlay.destroy()
             self.phone_server.stop()
             self.engine.stop()
         except Exception:

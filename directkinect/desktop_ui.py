@@ -518,7 +518,7 @@ class DirectKinectWindow(ctk.CTk):
 
         self.seg_menu_mode = ctk.CTkSegmentedButton(
             card,
-            values=["Arrow Gestures", "Hand Cursor"],
+            values=["Arrows", "Hand Aim", "Smart Point"],
             command=self._on_menu_mode_change,
             fg_color=BG_INPUT,
             unselected_color=BG_INPUT,
@@ -865,7 +865,8 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_chimes.set(cfg.menu_audio_chimes)
         self.var_menu_overlay.set(cfg.menu_cursor_overlay)
         self.var_autolaunch.set(cfg.auto_launch_with_game)
-        self.seg_menu_mode.set("Hand Cursor" if cfg.menu_control_mode == "cursor" else "Arrow Gestures")
+        mode_label = {"smart_cursor": "Smart Point", "cursor": "Hand Aim"}.get(cfg.menu_control_mode, "Arrows")
+        self.seg_menu_mode.set(mode_label)
         self._update_menu_legend(cfg.menu_control_mode)
 
         self.ent_dir.delete(0, tk.END)
@@ -993,7 +994,13 @@ class DirectKinectWindow(ctk.CTk):
         self.engine.update_config({"flip_horizontal": bool(self.var_flip_h.get())})
 
     def _update_menu_legend(self, mode: str) -> None:
-        if mode == "cursor":
+        if mode == "smart_cursor":
+            txt = (
+                "Point Right Hand at any button  →  Auto-steers highlight to cursor!\n"
+                "Once locked (Pink Ring), hold 0.85s or Clap  →  Enter\n"
+                "T-Pose (0.55s)  →  Backspace   ·   Both Hands Up / F8  →  Dance Mode"
+            )
+        elif mode == "cursor":
             txt = (
                 "Hold Out Right Hand  →  Aim Floating Cursor Ring\n"
                 "Aim L/R/U/D (0.5s)  →  Arrow Keys (repeats)\n"
@@ -1008,10 +1015,18 @@ class DirectKinectWindow(ctk.CTk):
         self.lbl_menu_legend.configure(text=txt)
 
     def _on_menu_mode_change(self, val: str) -> None:
-        mode = "cursor" if "Cursor" in val else "arrows"
+        if "Smart" in val:
+            mode = "smart_cursor"
+            msg = "Smart Point ON — point at any tile and highlight chases your hand!"
+        elif "Hand" in val:
+            mode = "cursor"
+            msg = "Switched to Hand Aim cursor mode"
+        else:
+            mode = "arrows"
+            msg = "Switched to Arrow Gestures mode"
         self.engine.update_config({"menu_control_mode": mode})
         self._update_menu_legend(mode)
-        self._toast("Switched to Xbox-style Hand Cursor mode" if mode == "cursor" else "Switched to Arrow Gestures mode")
+        self._toast(msg)
 
     def _on_menu_settings_toggle(self) -> None:
         self.engine.update_config({
@@ -1135,7 +1150,7 @@ class DirectKinectWindow(ctk.CTk):
             st = self.engine.get_status()
             show_ring = (
                 cfg.menu_gestures_enabled
-                and cfg.menu_control_mode == "cursor"
+                and cfg.menu_control_mode in ("cursor", "smart_cursor")
                 and cfg.menu_cursor_overlay
                 and not st.get("menu_paused", False)
                 and bool(st.get("cursor_active", False))

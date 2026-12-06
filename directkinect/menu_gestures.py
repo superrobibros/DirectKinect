@@ -320,8 +320,11 @@ class GestureFeedback:
     cursor_active: bool = False
     cursor_x: float = 0.5              # 0..1 screen coords
     cursor_y: float = 0.5              # 0..1 screen coords
-    cursor_zone: str = ""              # "LEFT" | "RIGHT" | "UP" | "DOWN" | "SELECT" | "BACK" | ""
+    cursor_zone: str = ""              # "LEFT" | "RIGHT" | "UP" | "DOWN" | "SELECT" | "LOCKED" | "SEEK" | "BACK" | ""
     dwell_progress: float = 0.0        # 0..1 circular ring progress (direction or select)
+    sel_known: bool = False            # True when Smart Point knows the game's highlight position
+    sel_x: float = 0.5
+    sel_y: float = 0.5
 
 
 class BodyMenuNavigator:
@@ -341,12 +344,15 @@ class BodyMenuNavigator:
         mouse_clicker: Optional[Callable[[], None]] = None,
         focus_checker: Optional[Callable[[], bool]] = None,
         key_state_checker: Optional[Callable[[int], bool]] = None,
+        visual_seeker=None,
     ) -> None:
         self._send_key = key_sender or (lambda vk: threading.Thread(target=send_game_key, args=(vk,), daemon=True).start())
         self._move_mouse = mouse_mover or move_game_cursor
         self._click_mouse = mouse_clicker or (lambda: threading.Thread(target=click_game_cursor, daemon=True).start())
         self._is_focused = focus_checker or is_legacylab_foreground
         self._is_key_down = key_state_checker or is_key_down
+        self._seeker = visual_seeker
+        self._audio_feedback_active: bool = True
 
         self.paused: bool = False
         self._last_feedback = GestureFeedback()
@@ -388,6 +394,29 @@ class BodyMenuNavigator:
         self._dwell_latched: bool = False
         self._last_click_time: float = 0.0
 
+    def _get_seeker(self):
+        if self._seeker is None:
+            from .visual_navigator import VisualTargetSeeker
+
+            def _on_step(direction: str) -> None:
+                if self._audio_feedback_active:
+                    _play_chime_async("ARROW")
+
+            self._seeker = VisualTargetSeeker(
+                key_sender=lambda vk: send_game_key(vk, hold_sec=0.04),
+                focus_checker=self._is_focused,
+                on_step_fired=_on_step,
+            )
+        return self._seeker
+
+    def _deactivate_seeker(self) -> None:
+        if self._seeker is not None:
+            self._seeker.set_target(False, 0.5, 0.5)
+
+    def close(self) -> None:
+        if self._seeker is not None:
+            self._seeker.stop()
+
     def reset(self) -> None:
         self._clap_armed = False
         self._tpose_progress = 0.0
@@ -400,6 +429,7 @@ class BodyMenuNavigator:
         self._cursor_initialized = False
         self._dwell_progress = 0.0
         self._dwell_latched = False
+        self._deactivate_seeker()
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -447,7 +477,10 @@ class BodyMenuNavigator:
         dt = 0.033 if self._last_t is None else float(np.clip(t - self._last_t, 0.005, 0.20))
         self._last_t = t
 
-        mode = "cursor" if mode == "cursor" else "arrows"
+        self._audio_feedback_active = audio_feedback
+        mode = mode if mode in ("arrows", "cursor", "smart_cursor") else "arrows"
+        if mode != "smart_cursor":
+            self._deactivate_seeker()
         fb = GestureFeedback(
             paused=self.paused,
             mode=mode,
@@ -465,6 +498,7 @@ class BodyMenuNavigator:
         self._poll_physical_keys(fb, t, audio_feedback)
 
         if joints_3d is None:
+            self._deactivate_seeker()
             self._both_up_progress = max(0.0, self._both_up_progress - dt * 1.6)
             self._tpose_progress = max(0.0, self._tpose_progress - dt * 2.0)
             self._dir_progress = max(0.0, self._dir_progress - dt * 2.5)
@@ -561,7 +595,7 @@ class BodyMenuNavigator:
                 self._tpose_progress = min(1.0, self._tpose_progress + dt / self.TPOSE_BACK_HOLD_SEC)
                 fb.active_hold_label = "T-POSE -> BACKSPACE"
                 fb.active_hold_progress = self._tpose_progress
-                if mode == "cursor":
+                if mode in ("cursor", "smart_cursor"):
                     fb.cursor_active = True
                     fb.cursor_zone = "BACK"
                     fb.dwell_progress = self._tpose_progress
@@ -610,15 +644,17 @@ class BodyMenuNavigator:
             return fb
 
         # ------------------------------------------------------------------
-        # 4A. XBOX-STYLE HAND CURSOR MODE (Keyboard-Driven: Arrows + Dwell Enter!)
+        # 4A. XBOX-STYLE HAND CURSOR MODES:
+        #     - "cursor"       (Hand Aim: directional halo + center dwell Enter)
+        #     - "smart_cursor" (Smart Point: visual screen-diff auto-seek to cursor!)
         # ------------------------------------------------------------------
-        if mode == "cursor":
+        if mode in ("cursor", "smart_cursor"):
             # Engage virtual cursor whenever Right Hand is lifted above hip/waist
             # (Step 1 already returns early when BOTH hands are raised for Dance Mode pause)
             hand_engaged = hr[1] > (hip_c[1] + 0.08)
             if hand_engaged:
-                box_w = max(0.50, 1.55 * sh_w)
-                box_h = max(0.40, 1.25 * sh_w)
+                box_w = max(0.48, 1.45 * sh_w) if mode == "smart_cursor" else max(0.50, 1.55 * sh_w)
+                box_h = max(0.38, 1.15 * sh_w) if mode == "smart_cursor" else max(0.40, 1.25 * sh_w)
                 center_x = sh_r[0] + 0.02
                 center_y = sh_r[1] - 0.04
 
@@ -631,7 +667,6 @@ class BodyMenuNavigator:
                     self._dwell_anchor_x = raw_nx
                     self._dwell_anchor_y = raw_ny
                     self._cursor_initialized = True
-                    # Start latched if hand was just raised straight into center? No, let user hover-select cleanly!
                     self._dwell_latched = False
                 else:
                     delta = math.hypot(raw_nx - self._cursor_x, raw_ny - self._cursor_y)
@@ -643,70 +678,127 @@ class BodyMenuNavigator:
                 fb.cursor_x = self._cursor_x
                 fb.cursor_y = self._cursor_y
 
-                dx = self._cursor_x - 0.5
-                dy = self._cursor_y - 0.5
-                dist_center = math.hypot(dx, dy)
+                use_halo_fallback = (mode == "cursor")
 
-                # Outer directional halo -> Keyboard Arrow Keys (0.50s hold, then smooth repeat!)
-                if dist_center >= 0.24:
-                    self._dwell_progress = 0.0
-                    self._dwell_latched = False  # Moving re-arms center Enter select!
-                    if abs(dx) >= abs(dy):
-                        aim_dir = "RIGHT" if dx > 0 else "LEFT"
+                if mode == "smart_cursor":
+                    seeker = self._get_seeker()
+                    st = seeker.set_target(
+                        active=True,
+                        tx=self._cursor_x,
+                        ty=self._cursor_y,
+                        only_when_focused=only_when_focused,
+                        now=t,
+                    )
+                    fb.sel_known = st.sel_known
+                    fb.sel_x = st.sel_x
+                    fb.sel_y = st.sel_y
+                    if st.blocked_by_focus:
+                        fb.blocked_by_focus = True
+
+                    if st.state == "FALLBACK":
+                        use_halo_fallback = True
+                    elif st.state == "LOCKED":
+                        fb.cursor_zone = "LOCKED"
+                        drift = math.hypot(self._cursor_x - self._dwell_anchor_x, self._cursor_y - self._dwell_anchor_y)
+                        if drift > 0.06:
+                            self._dwell_anchor_x = self._cursor_x
+                            self._dwell_anchor_y = self._cursor_y
+                            self._dwell_progress = 0.0
+                            self._dwell_latched = False
+                        elif not self._dwell_latched and (t - self._last_click_time) >= 0.90:
+                            self._dwell_progress = min(1.0, self._dwell_progress + dt / self.CURSOR_DWELL_CLICK_SEC)
+                            fb.dwell_progress = self._dwell_progress
+                            if self._dwell_progress >= 0.12:
+                                fb.active_hold_label = "LOCKED -> ENTER"
+                                fb.active_hold_progress = self._dwell_progress
+                            if self._dwell_progress >= 1.0:
+                                self._dwell_latched = True
+                                self._dwell_progress = 0.0
+                                self._last_click_time = t
+                                fb.dwell_progress = 0.0
+                                fb.active_hold_label = ""
+                                fb.active_hold_progress = 0.0
+                                self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="CLICK")
                     else:
-                        aim_dir = "DOWN" if dy > 0 else "UP"
-
-                    fb.cursor_zone = aim_dir
-                    if aim_dir != self._dir_name:
-                        self._dir_name = aim_dir
-                        self._dir_progress = 0.0
-                        self._dir_fired_initial = False
-
-                    if not self._dir_fired_initial:
-                        self._dir_progress = min(1.0, self._dir_progress + dt / self.ARROW_HOLD_SEC)
-                        fb.dwell_progress = self._dir_progress
-                        fb.active_hold_label = ACTION_KEYS[aim_dir][1]
-                        fb.active_hold_progress = self._dir_progress
-                        if self._dir_progress >= 1.0:
-                            self._dir_fired_initial = True
-                            self._dir_last_fire = t
-                            self._fire_key_action(aim_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
-                    else:
-                        # Repeat smoothly while kept aimed in that direction
-                        rep_prog = float(np.clip((t - self._dir_last_fire) / self.ARROW_REPEAT_SEC, 0.0, 1.0))
-                        fb.dwell_progress = rep_prog
-                        fb.active_hold_label = ACTION_KEYS[aim_dir][1]
-                        fb.active_hold_progress = 1.0
-                        if (t - self._dir_last_fire) >= self.ARROW_REPEAT_SEC:
-                            self._dir_last_fire = t
-                            self._fire_key_action(aim_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
-                else:
-                    # Inside Center Bullseye -> Hold steady (0.85 s) to press ENTER (Xbox Dwell Select!)
-                    self._dir_name = ""
-                    self._dir_progress = 0.0
-                    self._dir_fired_initial = False
-                    fb.cursor_zone = "SELECT"
-
-                    drift = math.hypot(self._cursor_x - self._dwell_anchor_x, self._cursor_y - self._dwell_anchor_y)
-                    if drift > 0.06:
+                        # Actively seeking the pointed tile via visual diff
+                        self._dwell_progress = 0.0
+                        self._dwell_latched = False
                         self._dwell_anchor_x = self._cursor_x
                         self._dwell_anchor_y = self._cursor_y
-                        self._dwell_progress = 0.0
-                    elif not self._dwell_latched and (t - self._last_click_time) >= 0.90:
-                        self._dwell_progress = min(1.0, self._dwell_progress + dt / self.CURSOR_DWELL_CLICK_SEC)
-                        fb.dwell_progress = self._dwell_progress
-                        if self._dwell_progress >= 0.12:
-                            fb.active_hold_label = "HOLD CENTER -> ENTER"
-                            fb.active_hold_progress = self._dwell_progress
-                        if self._dwell_progress >= 1.0:
-                            self._dwell_latched = True
-                            self._dwell_progress = 0.0
-                            self._last_click_time = t
-                            fb.dwell_progress = 0.0
-                            fb.active_hold_label = ""
+                        fb.cursor_zone = st.last_step_dir if st.last_step_dir else "SEEK"
+                        if st.blocked_by_focus:
+                            fb.active_hold_label = "FOCUS GAME WINDOW"
                             fb.active_hold_progress = 0.0
-                            self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="CLICK")
+                        elif st.last_step_dir:
+                            fb.active_hold_label = f"SEEKING {st.last_step_dir}..."
+                            fb.active_hold_progress = 0.55
+
+                if use_halo_fallback:
+                    dx = self._cursor_x - 0.5
+                    dy = self._cursor_y - 0.5
+                    dist_center = math.hypot(dx, dy)
+
+                    # Outer directional halo -> Keyboard Arrow Keys (0.50s hold, then smooth repeat!)
+                    if dist_center >= 0.24:
+                        self._dwell_progress = 0.0
+                        self._dwell_latched = False  # Moving re-arms center Enter select!
+                        if abs(dx) >= abs(dy):
+                            aim_dir = "RIGHT" if dx > 0 else "LEFT"
+                        else:
+                            aim_dir = "DOWN" if dy > 0 else "UP"
+
+                        fb.cursor_zone = aim_dir
+                        if aim_dir != self._dir_name:
+                            self._dir_name = aim_dir
+                            self._dir_progress = 0.0
+                            self._dir_fired_initial = False
+
+                        if not self._dir_fired_initial:
+                            self._dir_progress = min(1.0, self._dir_progress + dt / self.ARROW_HOLD_SEC)
+                            fb.dwell_progress = self._dir_progress
+                            fb.active_hold_label = ACTION_KEYS[aim_dir][1]
+                            fb.active_hold_progress = self._dir_progress
+                            if self._dir_progress >= 1.0:
+                                self._dir_fired_initial = True
+                                self._dir_last_fire = t
+                                self._fire_key_action(aim_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
+                        else:
+                            # Repeat smoothly while kept aimed in that direction
+                            rep_prog = float(np.clip((t - self._dir_last_fire) / self.ARROW_REPEAT_SEC, 0.0, 1.0))
+                            fb.dwell_progress = rep_prog
+                            fb.active_hold_label = ACTION_KEYS[aim_dir][1]
+                            fb.active_hold_progress = 1.0
+                            if (t - self._dir_last_fire) >= self.ARROW_REPEAT_SEC:
+                                self._dir_last_fire = t
+                                self._fire_key_action(aim_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
+                    else:
+                        # Inside Center Bullseye -> Hold steady (0.85 s) to press ENTER (Xbox Dwell Select!)
+                        self._dir_name = ""
+                        self._dir_progress = 0.0
+                        self._dir_fired_initial = False
+                        fb.cursor_zone = "SELECT"
+
+                        drift = math.hypot(self._cursor_x - self._dwell_anchor_x, self._cursor_y - self._dwell_anchor_y)
+                        if drift > 0.06:
+                            self._dwell_anchor_x = self._cursor_x
+                            self._dwell_anchor_y = self._cursor_y
+                            self._dwell_progress = 0.0
+                        elif not self._dwell_latched and (t - self._last_click_time) >= 0.90:
+                            self._dwell_progress = min(1.0, self._dwell_progress + dt / self.CURSOR_DWELL_CLICK_SEC)
+                            fb.dwell_progress = self._dwell_progress
+                            if self._dwell_progress >= 0.12:
+                                fb.active_hold_label = "HOLD CENTER -> ENTER"
+                                fb.active_hold_progress = self._dwell_progress
+                            if self._dwell_progress >= 1.0:
+                                self._dwell_latched = True
+                                self._dwell_progress = 0.0
+                                self._last_click_time = t
+                                fb.dwell_progress = 0.0
+                                fb.active_hold_label = ""
+                                fb.active_hold_progress = 0.0
+                                self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="CLICK")
             else:
+                self._deactivate_seeker()
                 self._cursor_initialized = False
                 self._dir_name = ""
                 self._dir_progress = 0.0
@@ -778,6 +870,8 @@ class BodyMenuNavigator:
             return
 
         self._send_key(vk)
+        if action in ("ENTER", "BACK") and self._seeker is not None:
+            self._seeker.notify_screen_changed()
         fb.last_action = label
         fb.last_action_time = t
         if audio_feedback:

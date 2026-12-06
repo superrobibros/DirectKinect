@@ -276,6 +276,7 @@ class DirectKinectEngine:
             self._thread.join(timeout=2.5)
             self._thread = None
         self._release_webcam()
+        self._menu_nav.close()
         self._tracker.close()
         self._bridge.close()
 
@@ -492,12 +493,20 @@ class DirectKinectEngine:
 
         if menu_enabled and menu_fb is not None:
             # Draw Xbox-style virtual hand cursor reticle + directional zone halo + hold/dwell ring
-            if menu_fb.mode == "cursor" and menu_fb.cursor_active and not menu_fb.paused:
-                # Subtle center select circle on preview so user sees center vs directional aim zones
-                cv2.circle(vis, (COLOR_W // 2, COLOR_H // 2), int(COLOR_W * 0.22), (120, 60, 180), 1, cv2.LINE_AA)
+            if menu_fb.mode in ("cursor", "smart_cursor") and menu_fb.cursor_active and not menu_fb.paused:
+                if menu_fb.mode == "cursor":
+                    # Subtle center select circle on preview so user sees center vs directional aim zones
+                    cv2.circle(vis, (COLOR_W // 2, COLOR_H // 2), int(COLOR_W * 0.22), (120, 60, 180), 1, cv2.LINE_AA)
+                elif menu_fb.sel_known:
+                    # Show where Smart Point tracked the game's active highlight
+                    sx = int(np.clip(menu_fb.sel_x * COLOR_W, 10, COLOR_W - 10))
+                    sy = int(np.clip(menu_fb.sel_y * COLOR_H, 10, COLOR_H - 10))
+                    cv2.circle(vis, (sx, sy), 12, (170, 255, 0), 2, cv2.LINE_AA)
                 cx = int(np.clip(menu_fb.cursor_x * COLOR_W, 18, COLOR_W - 18))
                 cy = int(np.clip(menu_fb.cursor_y * COLOR_H, 18, COLOR_H - 18))
-                ring_col = (136, 46, 255) if menu_fb.cursor_zone == "SELECT" else (255, 224, 0)
+                ring_col = (136, 46, 255) if menu_fb.cursor_zone in ("SELECT", "LOCKED") else (
+                    (170, 255, 0) if menu_fb.cursor_zone == "SEEK" else (255, 224, 0)
+                )
                 cv2.circle(vis, (cx, cy), 19, ring_col, 3, cv2.LINE_AA)
                 cv2.circle(vis, (cx, cy), 5, (255, 255, 255), -1, cv2.LINE_AA)
                 if menu_fb.dwell_progress > 0.05:

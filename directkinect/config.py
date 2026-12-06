@@ -54,7 +54,7 @@ class AppConfig:
     show_skeleton_overlay: bool = True
     show_silhouette_overlay: bool = False
     menu_gestures_enabled: bool = True
-    menu_control_mode: str = "arrows"  # "arrows" | "cursor"
+    menu_control_mode: str = "arrows"  # "arrows" | "cursor" | "smart_cursor"
     menu_cursor_overlay: bool = True
     menu_only_when_focused: bool = True
     menu_audio_chimes: bool = True

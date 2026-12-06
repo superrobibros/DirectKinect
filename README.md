@@ -49,9 +49,9 @@ You can also click **Remove** next to any downloaded model to reclaim disk space
 
 ## Hands-Free Body Menu Control
 
-Choose between **Arrow Gestures** or **Xbox-Style Hand Cursor** right inside **Body Menu Control**:
+Choose between **Arrows**, **Hand Aim**, or **Smart Point** right inside **Body Menu Control**:
 
-### Arrow Gestures Mode (0.5 s hold prevents accidental triggers)
+### Arrows Mode (0.5 s hold prevents accidental triggers)
 | Gesture | Action | Notes |
 |---|---|---|
 | **Clap Hands** in front of chest | `Enter` | Edge-triggered (1 clap = 1 press) |
@@ -59,13 +59,22 @@ Choose between **Arrow Gestures** or **Xbox-Style Hand Cursor** right inside **B
 | **Extend Right / Left Arm** out (0.5 s) | `→` / `←` Arrow | Hold to keep scrolling |
 | **Raise Right / Left Arm** up (0.5 s) | `↑` / `↓` Arrow | Keep the other hand down |
 
-### Hand Cursor Mode (Xbox Kinect Style — Works With Keyboard-Only Menus!)
+### Hand Aim Mode (Directional Cursor Halo)
 | Gesture | Action |
 |---|---|
-| **Hold Out Right Hand** | Activates the floating click-through Xbox Kinect cursor ring over the game |
+| **Hold Out Right Hand** | Activates the floating Xbox Kinect hand cursor over the game |
 | **Aim Hand Left / Right / Up / Down (0.5 s)** | Sends `←` / `→` / `↑` / `↓` Arrow Keys (repeats while aimed) |
 | **Hold Hand Steady in Center (0.85 s)** or **Clap** | Sends `Enter` (Select) |
 | **T-Pose** (both arms out to sides, 0.55 s) | Sends `Backspace` |
+
+### Smart Point Mode (Visual Auto-Seek for Keyboard-Only Menus!)
+Point your hand directly at **any button or song tile** on screen — DirectKinect watches the game's selection highlight move via fast downscaled window-diffing (with animated background noise rejection) and automatically steers arrow keys until the highlight lands right under your hand:
+| Gesture | Action |
+|---|---|
+| **Point Right Hand at Any Tile / Button** | Highlight automatically steps (`←`/`→`/`↑`/`↓`) to your cursor |
+| **Wait for Pink Lock Ring + Hold 0.85 s** (or **Clap**) | Sends `Enter` (Select) |
+| **T-Pose** (both arms out to sides, 0.55 s) | Sends `Backspace` |
+*(Note: works best in **Windowed** or **Borderless Fullscreen**; if exclusive fullscreen blocks window capture, it seamlessly falls back to **Hand Aim**.)*
 
 ### Shared Dance Mode Controls
 | Gesture / Key | Action |

@@ -34,7 +34,7 @@ class AppConfig:
     webcam_fps: int = 30
     flip_horizontal: bool = False
     preview_mirror: bool = True
-    model_variant: str = "full"  # "lite" | "full" | "heavy"
+    model_variant: str = "lite"  # "lite" | "full" | "heavy" (downloaded on demand)
     depth_mode: str = "fixed"  # "fixed" | "auto"
     target_distance_m: float = 2.2
     body_scale: float = 1.0

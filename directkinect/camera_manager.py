@@ -16,7 +16,15 @@ import numpy as np
 
 from .config import AppConfig
 from .menu_gestures import BodyMenuNavigator, GestureFeedback
-from .pose_tracker import DirectKinectPoseTracker, KINECT_BONES, PoseFrameResult
+from .pose_tracker import (
+    DirectKinectPoseTracker,
+    KINECT_BONES,
+    PoseFrameResult,
+    delete_model,
+    download_model,
+    get_models_status,
+    is_model_installed,
+)
 from .shm_bridge import COLOR_H, COLOR_W, KinectSharedMemoryBridge
 
 # Just Dance–inspired neon glove palette (BGR) for skeleton overlay
@@ -160,10 +168,89 @@ class DirectKinectEngine:
             "phone_fps": 0.0,
             "frames_published": 0,
             "model_loading": False,
+            "model_loaded": False,
+            "download_variant": "",
+            "download_progress": 0.0,
+            "download_done_mb": 0.0,
+            "download_total_mb": 0.0,
+            "download_error": "",
             "menu_paused": False,
             "menu_last_action": "",
         }
+        self._stats["model_loaded"] = self._tracker.is_loaded
+        self._stats["backend_label"] = self._tracker.backend_label
         self._pending_model_reload = False
+        self._force_model_reload = False
+        self._download_lock = threading.Lock()
+        self._downloading = False
+
+    def start_model_download(self, variant: str) -> bool:
+        """Download only the specified pose model in a background thread with live progress."""
+        with self._download_lock:
+            if self._downloading:
+                return False
+            self._downloading = True
+
+        with self._stats_lock:
+            self._stats.update({
+                "download_variant": variant,
+                "download_progress": 0.0,
+                "download_done_mb": 0.0,
+                "download_total_mb": 0.0,
+                "download_error": "",
+            })
+
+        def _worker():
+            try:
+                def _on_prog(done: int, total: int):
+                    pct = (done / total) if total > 0 else 0.0
+                    with self._stats_lock:
+                        self._stats["download_progress"] = float(min(1.0, max(0.0, pct)))
+                        self._stats["download_done_mb"] = round(done / (1024 * 1024), 1)
+                        self._stats["download_total_mb"] = round(total / (1024 * 1024), 1) if total > 0 else 0.0
+
+                download_model(variant, progress_cb=_on_prog)
+                with self._cfg_lock:
+                    if self.config.model_variant == variant:
+                        self._force_model_reload = True
+                        self._pending_model_reload = True
+                        self._phone_event.set()
+            except Exception as exc:
+                with self._stats_lock:
+                    self._stats["download_error"] = str(exc)
+            finally:
+                with self._download_lock:
+                    self._downloading = False
+                with self._stats_lock:
+                    self._stats["download_variant"] = ""
+
+        threading.Thread(target=_worker, name=f"DownloadModel-{variant}", daemon=True).start()
+        return True
+
+    def remove_model(self, variant: str) -> bool:
+        """Delete a downloaded model file; unloads active tracker first if it was using that model."""
+        with self._cfg_lock:
+            is_active = self.config.model_variant == variant
+        if is_active:
+            # Unload tracker safely before deleting file on Windows
+            with self._cfg_lock:
+                self._force_model_reload = True
+                self._pending_model_reload = True
+                self._phone_event.set()
+            # Close directly if engine loop is idle
+            self._tracker.close()
+        removed = delete_model(variant)
+        with self._cfg_lock:
+            self._force_model_reload = True
+            self._pending_model_reload = True
+            self._phone_event.set()
+        with self._stats_lock:
+            self._stats["model_loaded"] = self._tracker.is_loaded
+            self._stats["backend_label"] = self._tracker.backend_label
+        return removed
+
+    def get_models_status(self) -> dict:
+        return get_models_status()
 
     def set_menu_paused(self, paused: bool) -> None:
         self._menu_nav.set_paused(paused)
@@ -379,6 +466,25 @@ class DirectKinectEngine:
         if preview_mirror:
             vis = cv2.flip(vis, 1)
 
+        # Prompt clearly on preview if selected model hasn't been downloaded yet
+        if not self._tracker.is_loaded:
+            with self._stats_lock:
+                dl_v = self._stats.get("download_variant", "")
+                dl_p = self._stats.get("download_progress", 0.0)
+            cv2.rectangle(vis, (72, 198), (568, 282), (33, 14, 61), -1)
+            cv2.rectangle(vis, (72, 198), (568, 282), (136, 46, 255), 2)
+            if dl_v:
+                txt = f"Downloading {dl_v.upper()} model... {int(dl_p * 100)}%"
+                cv2.putText(vis, txt, (120, 236), cv2.FONT_HERSHEY_SIMPLEX, 0.66, (255, 255, 255), 2, cv2.LINE_AA)
+                bw = int(420 * dl_p)
+                cv2.rectangle(vis, (110, 254), (530, 266), (23, 10, 44), -1)
+                cv2.rectangle(vis, (110, 254), (110 + bw, 266), (255, 224, 0), -1)
+            else:
+                mv = self.config.model_variant.upper()
+                cv2.putText(vis, f"{mv} model not downloaded yet", (130, 234), cv2.FONT_HERSHEY_SIMPLEX, 0.68, (255, 255, 255), 2, cv2.LINE_AA)
+                cv2.putText(vis, "Click 'Download' in Dancefloor Calibration to start", (96, 264), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (232, 188, 203), 1, cv2.LINE_AA)
+            return cv2.cvtColor(vis, cv2.COLOR_BGR2RGB)
+
         if menu_enabled and menu_fb is not None:
             now_t = time.monotonic()
             if menu_fb.active_hold_label and menu_fb.active_hold_progress > 0.05:
@@ -415,16 +521,20 @@ class DirectKinectEngine:
                         mdc = self.config.min_detection_confidence
                         mtc = self.config.min_tracking_confidence
                         use_seg = self.config.silhouette_mode == "segmentation"
+                        force = self._force_model_reload
                         self._pending_model_reload = False
+                        self._force_model_reload = False
                     with self._stats_lock:
                         self._stats["model_loading"] = True
                     try:
-                        self._tracker.reconfigure(mv, mdc, mtc, use_seg)
+                        self._tracker.reconfigure(mv, mdc, mtc, use_seg, force=force)
                     except Exception:
                         pass
                     finally:
                         with self._stats_lock:
                             self._stats["model_loading"] = False
+                            self._stats["model_loaded"] = self._tracker.is_loaded
+                            self._stats["backend_label"] = self._tracker.backend_label
 
                 with self._cfg_lock:
                     source = self.config.source
@@ -561,6 +671,7 @@ class DirectKinectEngine:
                         "fps": round(fps, 1),
                         "inference_ms": round(pose.inference_ms, 1),
                         "backend_label": pose.backend_label,
+                        "model_loaded": self._tracker.is_loaded,
                         "tracked": pose.tracked,
                         "avg_confidence": round(pose.avg_confidence, 2),
                         "screen_x_norm": round(pose.screen_x_norm, 3),

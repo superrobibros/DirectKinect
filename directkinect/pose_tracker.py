@@ -22,7 +22,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 import mediapipe as mp
@@ -41,13 +41,33 @@ from .config import MODELS_DIR
 FX_NORM = 285.63 / 320.0  # ~0.89259
 FY_NORM = 285.63 / 240.0  # ~1.19013
 
-MODEL_URLS = {
-    "lite": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
-    "full": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
-    "heavy": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task",
+MODEL_SPECS = {
+    "lite": {
+        "label": "Lite",
+        "filename": "pose_landmarker_lite.task",
+        "url": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task",
+        "approx_mb": 5.5,
+        "min_bytes": 100_000,
+    },
+    "full": {
+        "label": "Full",
+        "filename": "pose_landmarker_full.task",
+        "url": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task",
+        "approx_mb": 9.0,
+        "min_bytes": 100_000,
+    },
+    "heavy": {
+        "label": "Heavy (GPU)",
+        "filename": "pose_landmark_heavy.onnx" if ort is not None else "pose_landmarker_heavy.task",
+        "url": (
+            "https://huggingface.co/unity/inference-engine-blaze-pose/resolve/main/models/pose_landmarks_detector_heavy.onnx"
+            if ort is not None
+            else "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
+        ),
+        "approx_mb": 52.6 if ort is not None else 29.2,
+        "min_bytes": 1_000_000,
+    },
 }
-
-HEAVY_ONNX_URL = "https://huggingface.co/unity/inference-engine-blaze-pose/resolve/main/models/pose_landmarks_detector_heavy.onnx"
 
 KINECT_JOINT_NAMES = [
     "HIP_CENTER",
@@ -84,26 +104,91 @@ KINECT_BONES = [
 ]
 
 
-def ensure_model(variant: str) -> Path:
-    variant = variant if variant in MODEL_URLS else "full"
+def get_model_path(variant: str) -> Path:
+    v = variant if variant in MODEL_SPECS else "lite"
+    return MODELS_DIR / MODEL_SPECS[v]["filename"]
+
+
+def is_model_installed(variant: str) -> bool:
+    v = variant if variant in MODEL_SPECS else "lite"
+    p = get_model_path(v)
+    return p.is_file() and p.stat().st_size >= MODEL_SPECS[v]["min_bytes"]
+
+
+def get_models_status() -> dict:
+    out = {}
+    for key, spec in MODEL_SPECS.items():
+        p = get_model_path(key)
+        installed = is_model_installed(key)
+        size_mb = round(p.stat().st_size / (1024 * 1024), 1) if installed else spec["approx_mb"]
+        out[key] = {
+            "label": spec["label"],
+            "installed": installed,
+            "size_mb": size_mb,
+            "filename": spec["filename"],
+        }
+    return out
+
+
+def download_model(
+    variant: str,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> Path:
+    """Download ONLY the requested pose model variant with streaming progress."""
+    v = variant if variant in MODEL_SPECS else "lite"
+    spec = MODEL_SPECS[v]
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    path = MODELS_DIR / f"pose_landmarker_{variant}.task"
-    if not path.exists() or path.stat().st_size < 100_000:
-        url = MODEL_URLS[variant]
-        tmp = path.with_suffix(".task.tmp")
-        urllib.request.urlretrieve(url, str(tmp))
-        tmp.replace(path)
-    return path
+    dest = get_model_path(v)
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+
+    req = urllib.request.Request(spec["url"], headers={"User-Agent": "DirectKinect/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        with tmp.open("wb") as f:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if progress_cb is not None:
+                    progress_cb(done, total)
+    if tmp.stat().st_size < spec["min_bytes"]:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"Downloaded {v} model file was incomplete.")
+    tmp.replace(dest)
+    return dest
+
+
+def delete_model(variant: str) -> bool:
+    """Remove a downloaded model file (and any alternate heavy file) to free disk space."""
+    removed = False
+    v = variant if variant in MODEL_SPECS else "lite"
+    candidates = [get_model_path(v)]
+    if v == "heavy":
+        candidates.append(MODELS_DIR / "pose_landmarker_heavy.task")
+        candidates.append(MODELS_DIR / "pose_landmark_heavy.onnx")
+    for p in set(candidates):
+        if p.is_file():
+            try:
+                p.unlink()
+                removed = True
+            except Exception:
+                pass
+    return removed
+
+
+def ensure_model(variant: str) -> Path:
+    if not is_model_installed(variant):
+        return download_model(variant)
+    return get_model_path(variant)
 
 
 def ensure_heavy_onnx() -> Path:
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    path = MODELS_DIR / "pose_landmark_heavy.onnx"
-    if not path.exists() or path.stat().st_size < 1_000_000:
-        tmp = path.with_suffix(".onnx.tmp")
-        urllib.request.urlretrieve(HEAVY_ONNX_URL, str(tmp))
-        tmp.replace(path)
-    return path
+    if not is_model_installed("heavy"):
+        return download_model("heavy")
+    return get_model_path("heavy")
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -375,6 +460,10 @@ class DirectKinectPoseTracker:
 
         self._load_model()
 
+    @property
+    def is_loaded(self) -> bool:
+        return self._onnx_heavy is not None or self._landmarker is not None
+
     def _load_model(self) -> None:
         if self._landmarker is not None:
             try:
@@ -390,6 +479,12 @@ class DirectKinectPoseTracker:
                 pass
             self._onnx_heavy = None
 
+        # Strictly on-demand: never auto-download models the user hasn't requested!
+        if not is_model_installed(self.model_variant):
+            self.backend_label = "NO MODEL"
+            self._filter.reset()
+            return
+
         # Use DirectML GPU ONNX backend for "heavy" (6x faster: ~10 ms on RTX 3050 vs ~65 ms CPU!)
         if self.model_variant == "heavy" and ort is not None:
             try:
@@ -400,7 +495,11 @@ class DirectKinectPoseTracker:
             except Exception:
                 self._onnx_heavy = None
 
-        model_path = ensure_model(self.model_variant)
+        model_path = get_model_path(self.model_variant)
+        if not model_path.is_file():
+            self.backend_label = "NO MODEL"
+            return
+
         options = mp_vision.PoseLandmarkerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
             running_mode=mp_vision.RunningMode.VIDEO,
@@ -421,9 +520,11 @@ class DirectKinectPoseTracker:
         min_detection_confidence: float,
         min_tracking_confidence: float,
         enable_segmentation: bool,
+        force: bool = False,
     ) -> None:
         changed = (
-            model_variant != self.model_variant
+            force
+            or model_variant != self.model_variant
             or abs(min_detection_confidence - self.min_detection_confidence) > 1e-3
             or abs(min_tracking_confidence - self.min_tracking_confidence) > 1e-3
             or enable_segmentation != self.enable_segmentation
@@ -586,6 +687,19 @@ class DirectKinectPoseTracker:
         silhouette_mode: str = "segmentation",
         silhouette_threshold: float = 0.45,
     ) -> PoseFrameResult:
+        if not self.is_loaded:
+            return PoseFrameResult(
+                tracked=False,
+                joints_3d=None,
+                joints_2d=None,
+                mask_320x240=np.zeros((240, 320), dtype=np.uint8),
+                avg_confidence=0.0,
+                inference_ms=0.0,
+                screen_x_norm=0.5,
+                root_z_m=target_distance_m,
+                backend_label="NO MODEL",
+            )
+
         t0 = time.perf_counter()
         rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
         now_mono = time.monotonic()

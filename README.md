@@ -26,12 +26,17 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-### 3. Launch
+### 3. Launch & Pick Your Pose Model
 Double-click **`start.bat`** (opens cleanly with no console window) or run:
 ```powershell
 .\.venv\Scripts\python.exe run.py
 ```
-*(Pose models are automatically downloaded into `models/` on first run.)*
+Pose models are **downloaded strictly on demand** inside the app — nothing is downloaded until you choose which model you want in **Dancefloor Calibration**:
+- **Lite (~5.5 MB)**: Fastest CPU download & lowest resource usage
+- **Full (~9.0 MB)**: Balanced accuracy on CPU
+- **Heavy GPU (~52.6 MB)**: Highest accuracy, accelerated on Windows GPU via DirectML (~10 ms/frame)
+
+You can also click **Remove** next to any downloaded model to reclaim disk space anytime.
 
 ### 4. Connect Your Game
 1. In **Game Bridge (Kinect10.dll)**, browse to your game folder (e.g. Legacy Lab) and click **Install DirectKinect DLL** (with the game closed — any existing `Kinect10.dll` is automatically backed up).

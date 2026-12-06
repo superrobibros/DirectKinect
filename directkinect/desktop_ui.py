@@ -678,9 +678,36 @@ class DirectKinectWindow(ctk.CTk):
             font=ctk.CTkFont(size=12, weight="bold"),
         )
 
-        ctk.CTkLabel(card, text="Tracking Quality (Heavy runs on GPU)", font=ctk.CTkFont(size=11), text_color=TEXT_LAVENDER).pack(anchor="w", padx=14)
+        ctk.CTkLabel(card, text="Tracking Quality (downloaded on demand)", font=ctk.CTkFont(size=11), text_color=TEXT_LAVENDER).pack(anchor="w", padx=14)
         self.seg_model = ctk.CTkSegmentedButton(card, values=["Lite", "Full", "Heavy"], command=self._on_model_change, **seg_kw)
-        self.seg_model.pack(fill="x", padx=14, pady=(2, 8))
+        self.seg_model.pack(fill="x", padx=14, pady=(2, 6))
+
+        # On-demand model manager bar (Download / Installed / Remove + Progress)
+        self.model_mgr_box = ctk.CTkFrame(card, fg_color=BG_INPUT, corner_radius=12, border_width=1, border_color=BORDER)
+        self.model_mgr_box.pack(fill="x", padx=14, pady=(0, 10))
+
+        m_row = ctk.CTkFrame(self.model_mgr_box, fg_color="transparent")
+        m_row.pack(fill="x", padx=10, pady=8)
+
+        self.lbl_model_state = ctk.CTkLabel(
+            m_row, text="Checking model...", font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=TEXT_LAVENDER, anchor="w"
+        )
+        self.lbl_model_state.pack(side="left", fill="x", expand=True)
+
+        self.btn_model_action = ctk.CTkButton(
+            m_row, text="Download", width=116, height=28, corner_radius=14,
+            fg_color=JD_PINK, hover_color=JD_PINK_HOVER, text_color=TEXT_WHITE,
+            font=ctk.CTkFont(size=11, weight="bold"), command=self._on_model_action,
+        )
+        self.btn_model_action.pack(side="right")
+
+        self.prog_model = ctk.CTkProgressBar(
+            self.model_mgr_box, height=7, corner_radius=4,
+            fg_color=BG_STAGE, progress_color=JD_CYAN,
+        )
+        self.prog_model.set(0)
+        self._model_action_mode = "download"
 
         ctk.CTkLabel(card, text="Player Silhouette", font=ctk.CTkFont(size=11), text_color=TEXT_LAVENDER).pack(anchor="w", padx=14)
         self.seg_sil = ctk.CTkSegmentedButton(card, values=["Cutout", "Skeleton", "Off"], command=self._on_sil_change, **seg_kw)
@@ -885,8 +912,22 @@ class DirectKinectWindow(ctk.CTk):
 
     def _on_model_change(self, val: str) -> None:
         m = val.lower()
-        self._toast(f"Loading {val} tracker...")
         self.engine.update_config({"model_variant": m})
+        models = self.engine.get_models_status()
+        info = models.get(m, {})
+        if info.get("installed"):
+            self._toast(f"Switched to {info.get('label', val)} tracker")
+        else:
+            self._toast(f"{info.get('label', val)} is not downloaded yet — click Download (~{info.get('size_mb', '?')} MB)")
+
+    def _on_model_action(self) -> None:
+        variant = self.engine.config.model_variant
+        if self._model_action_mode == "download":
+            ok = self.engine.start_model_download(variant)
+            self._toast(f"Downloading {variant.title()} model..." if ok else "A download is already in progress")
+        elif self._model_action_mode == "remove":
+            ok = self.engine.remove_model(variant)
+            self._toast(f"Removed {variant.title()} model from disk" if ok else "Nothing to remove")
 
     def _on_sil_change(self, val: str) -> None:
         m = {"Cutout": "segmentation", "Skeleton": "skeleton", "Off": "off"}.get(val, "segmentation")
@@ -1048,8 +1089,59 @@ class DirectKinectWindow(ctk.CTk):
             else:
                 self._set_pill(self.pill_cam, "Waiting for Phone" if cfg.source == "phone" else "Camera Off", "warn")
 
-            if st["model_loading"]:
+            dl_var = st.get("download_variant", "")
+            dl_err = st.get("download_error", "")
+            models = self.engine.get_models_status()
+            sel_var = cfg.model_variant
+            sel_info = models.get(sel_var, {"label": sel_var.title(), "installed": False, "size_mb": 0.0})
+
+            if dl_var:
+                pct = int(round(st.get("download_progress", 0.0) * 100))
+                done_mb = st.get("download_done_mb", 0.0)
+                tot_mb = st.get("download_total_mb", 0.0)
+                size_txt = f"{done_mb:.1f}/{tot_mb:.1f} MB" if tot_mb > 0 else f"{done_mb:.1f} MB"
+                self.lbl_model_state.configure(
+                    text=f"Downloading {dl_var.title()} ({size_txt} · {pct}%)",
+                    text_color=JD_CYAN,
+                )
+                self.btn_model_action.configure(text="Downloading...", state="disabled", fg_color=BG_ELEV)
+                self.prog_model.set(st.get("download_progress", 0.0))
+                if not self.prog_model.winfo_ismapped():
+                    self.prog_model.pack(fill="x", padx=10, pady=(0, 8))
+            else:
+                if self.prog_model.winfo_ismapped():
+                    self.prog_model.pack_forget()
+                if dl_err:
+                    self.lbl_model_state.configure(text=f"Download failed: {dl_err[:36]}", text_color=JD_RED)
+                    self._model_action_mode = "download"
+                    self.btn_model_action.configure(
+                        text=f"Retry ({sel_info['size_mb']} MB)", state="normal", fg_color=JD_PINK, hover_color=JD_PINK_HOVER
+                    )
+                elif sel_info["installed"]:
+                    self.lbl_model_state.configure(
+                        text=f"★ {sel_info['label']} ready ({sel_info['size_mb']} MB)",
+                        text_color=JD_GREEN,
+                    )
+                    self._model_action_mode = "remove"
+                    self.btn_model_action.configure(
+                        text="Remove", state="normal", fg_color=BG_ELEV, hover_color=BORDER_BRIGHT
+                    )
+                else:
+                    self.lbl_model_state.configure(
+                        text=f"{sel_info['label']} not downloaded",
+                        text_color=JD_GOLD,
+                    )
+                    self._model_action_mode = "download"
+                    self.btn_model_action.configure(
+                        text=f"Download ({sel_info['size_mb']} MB)", state="normal", fg_color=JD_PINK, hover_color=JD_PINK_HOVER
+                    )
+
+            if dl_var:
+                self._set_pill(self.pill_pose, f"Downloading {int(st.get('download_progress', 0)*100)}%", "cyan")
+            elif st["model_loading"]:
                 self._set_pill(self.pill_pose, "Loading...", "warn")
+            elif not st.get("model_loaded", False):
+                self._set_pill(self.pill_pose, "Download Model", "warn")
             elif st["tracked"]:
                 self._set_pill(self.pill_pose, "Dancer Locked", "gold")
             else:

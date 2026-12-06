@@ -1,0 +1,19 @@
+# Python & Virtual Environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Auto-generated local runtime data (private certs, user config, downloaded AI models, logs)
+certs/
+models/
+config.json
+*.log
+*.bak
+
+# C++ build intermediates
+bridge/*.obj
+bridge/*.exp
+bridge/*.lib
+bridge/*.pdb

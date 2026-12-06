@@ -1,0 +1,10 @@
+LIBRARY Kinect10
+EXPORTS
+    NuiGetSensorCount                              @5
+    NuiCreateSensorByIndex                         @6
+    NuiImageGetColorPixelCoordinatesFromDepthPixel @9
+    NuiShutdown                                    @16
+    NuiSkeletonGetNextFrame                        @17
+    NuiCreateSensorById                            @21
+    NuiSetDeviceStatusCallback                     @22
+    NuiSkeletonSetTrackedSkeletons                 @26

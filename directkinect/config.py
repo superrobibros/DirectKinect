@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+CONFIG_PATH = BASE_DIR / "config.json"
+MODELS_DIR = BASE_DIR / "models"
+CERTS_DIR = BASE_DIR / "certs"
+BRIDGE_DLL_PATH = BASE_DIR / "bridge" / "Kinect10.dll"
+
+
+def _detect_default_game_dir() -> str:
+    candidates = [
+        Path.home() / "Games" / "LegacyLab",
+        Path("C:/Games/LegacyLab"),
+    ]
+    for p in candidates:
+        if p.is_dir():
+            return str(p)
+    return ""
+
+
+DEFAULT_LEGACYLAB_DIR = _detect_default_game_dir()
+
+
+@dataclass
+class AppConfig:
+    source: str = "webcam"  # "webcam" | "phone"
+    webcam_index: int = 0
+    webcam_width: int = 640
+    webcam_height: int = 480
+    webcam_fps: int = 30
+    flip_horizontal: bool = False
+    preview_mirror: bool = True
+    model_variant: str = "full"  # "lite" | "full" | "heavy"
+    depth_mode: str = "fixed"  # "fixed" | "auto"
+    target_distance_m: float = 2.2
+    body_scale: float = 1.0
+    smoothing: float = 0.20  # 0.0 (off) .. 1.0 (heavy)
+    min_detection_confidence: float = 0.40
+    min_tracking_confidence: float = 0.30
+    silhouette_mode: str = "segmentation"  # "segmentation" | "skeleton" | "off"
+    silhouette_threshold: float = 0.45
+    show_skeleton_overlay: bool = True
+    show_silhouette_overlay: bool = False
+    menu_gestures_enabled: bool = True
+    menu_only_when_focused: bool = True
+    menu_audio_chimes: bool = True
+    http_port: int = 8765
+    https_port: int = 8766
+    preferred_lan_ip: str = ""
+    legacylab_dir: str = DEFAULT_LEGACYLAB_DIR
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def load(cls) -> "AppConfig":
+        if CONFIG_PATH.exists():
+            try:
+                raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                valid_fields = {f.name for f in cls.__dataclass_fields__.values()}
+                filtered = {k: v for k, v in raw.items() if k in valid_fields}
+                return cls(**filtered)
+            except Exception:
+                pass
+        cfg = cls()
+        cfg.save()
+        return cfg
+
+    def save(self) -> None:
+        CONFIG_PATH.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")

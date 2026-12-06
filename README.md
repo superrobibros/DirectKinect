@@ -1,0 +1,71 @@
+# DirectKinect
+
+A lightweight native Windows **virtual Kinect v1 (`Kinect10.dll`)** emulator powered by your **PC webcam** or your **phone's camera over local Wi-Fi** — built for full-body rhythm dance games (including Legacy Lab).
+
+## Highlights
+- **Native Windows Desktop App**: Lightweight, vibrant dancefloor-inspired UI (`CustomTkinter`) with live 30+ FPS skeleton & glow-silhouette preview, center-stage position bar, and real-time tuning.
+- **GPU-Accelerated Heavy Pose Tracking**: Uses **DirectML GPU** (`onnxruntime-directml`) for **BlazePose Heavy** (~10 ms / ~97 FPS capacity on an RTX 3050 GPU — works on NVIDIA, AMD, and Intel Windows GPUs with zero CUDA setup!), plus fast **Lite** and **Full** MediaPipe models.
+- **60 FPS Wi-Fi Phone Camera Web App**: Scan the QR code inside DirectKinect from your phone on the same Wi-Fi — no mobile app install required.
+  - Auto-generates a local self-signed HTTPS certificate with LAN IP SANs so iOS Safari and Android Chrome allow `getUserMedia()`.
+  - **60 FPS Low-Delay Mode** with WebP/JPEG tight compression (~3–8 KB/frame), uncropped full-sensor FOV, multi-lens selector (`Front / Back`, `Next Lens`), hardware zoom slider, Screen Wake Lock, and battery-saving dim overlay.
+- **Hands-Free Body Menu Control**: Navigate game menus from across the room without touching a keyboard, with built-in **Dance Mode Pause/Resume** and **game focus guard**.
+- **Clean-Room x64 `Kinect10.dll` Bridge**: Open-source C++ virtual Kinect v1 sensor (`bridge/Kinect10.cpp`) outputting 20-joint 3D skeletons, 640×480 BGRA color frames, and 320×240 depth+player-index silhouettes at 60 Hz, with 1-click install, automatic backup, and restore.
+
+---
+
+## Quick Start
+
+### 1. Prerequisites
+- Windows 10 / 11 (64-bit)
+- Python 3.10+ (tested on Python 3.14)
+- PC webcam **or** any smartphone on the same Wi-Fi network
+
+### 2. Install Dependencies
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### 3. Launch
+Double-click **`start.bat`** (opens cleanly with no console window) or run:
+```powershell
+.\.venv\Scripts\python.exe run.py
+```
+*(Pose models are automatically downloaded into `models/` on first run.)*
+
+### 4. Connect Your Game
+1. In **Game Bridge (Kinect10.dll)**, browse to your game folder (e.g. Legacy Lab) and click **Install DirectKinect DLL** (with the game closed — any existing `Kinect10.dll` is automatically backed up).
+2. Select **PC Webcam** or **Phone (Wi-Fi)**:
+   - For **Phone (Wi-Fi)**, click **Firewall** once (or run `fix_firewall.bat`) to allow TCP port `8766` through Windows Defender Firewall, then scan the QR code and accept the local self-signed HTTPS warning (**Advanced → Proceed**).
+3. Launch your game and dance!
+
+---
+
+## Hands-Free Body Menu Gestures
+
+| Gesture | Key Sent | Notes |
+|---|---|---|
+| **Clap Hands** in front of chest | `Enter` | Edge-triggered (1 clap = 1 press) |
+| **Cross Arms (X)** over chest (0.3 s) | `Backspace` | Back / Cancel |
+| **Extend Right Arm** right | `→` Right Arrow | Hold to keep scrolling |
+| **Extend Left Arm** left | `←` Left Arrow | Hold to keep scrolling |
+| **Raise Right Arm** above head | `↑` Up Arrow | Keep left hand down |
+| **Raise Left Arm** above head | `↓` Down Arrow | Keep right hand down |
+| **Both Hands Up** (head level, 0.8 s) or **`F8`** | **Pause / Resume** | Toggles **Dance Mode** so moves don't trigger keys mid-song |
+| Physical **`Esc`** / **`Backspace`** | **Auto-Resume** | Automatically exits Dance Mode if you quit a song manually |
+
+---
+
+## Building `Kinect10.dll` from Source
+A pre-compiled x64 `bridge/Kinect10.dll` is included. To rebuild from [bridge/Kinect10.cpp](bridge/Kinect10.cpp) with Visual Studio 2022 Build Tools:
+```cmd
+cd bridge
+build.bat
+```
+
+---
+
+## Legal & Disclaimer
+- **License**: Released under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party library and model attributions.
+- **Trademarks & Non-Affiliation**: DirectKinect is an independent, community-developed open-source interoperability project. It is **not affiliated with, endorsed by, or sponsored by Ubisoft Entertainment, Just Dance, Microsoft Corporation, or Kinect**. All trademarks and game names belong to their respective owners.
+- **No Proprietary Assets**: This repository contains zero game files, copyrighted assets, or Microsoft SDK binaries/headers.

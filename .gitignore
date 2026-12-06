@@ -12,8 +12,12 @@ config.json
 *.log
 *.bak
 
-# C++ build intermediates
+# C++ & PyInstaller build outputs
 bridge/*.obj
 bridge/*.exp
 bridge/*.lib
 bridge/*.pdb
+build/
+dist/
+release/
+*.spec

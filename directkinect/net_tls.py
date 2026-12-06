@@ -224,24 +224,27 @@ def make_qr_data_url(text: str) -> str:
 
 
 def request_firewall_allow(port: int = 8766) -> tuple[bool, str]:
-    """Prompt UAC once to allow DirectKinect HTTPS port & Python through Windows Firewall."""
+    """Prompt UAC once to allow DirectKinect HTTPS port & executable through Windows Firewall."""
     import ctypes
     import sys
 
-    py_exe = Path(sys.executable)
-    venv_dir = py_exe.parent
-    base_dir = Path(sys.base_prefix)
-    exes = sorted({
-        str(p)
-        for p in (
-            py_exe,
-            venv_dir / "python.exe",
-            venv_dir / "pythonw.exe",
-            base_dir / "python.exe",
-            base_dir / "pythonw.exe",
-        )
-        if p.exists()
-    })
+    py_exe = Path(sys.executable).resolve()
+    if getattr(sys, "frozen", False):
+        exes = [str(py_exe)]
+    else:
+        venv_dir = py_exe.parent
+        base_dir = Path(sys.base_prefix)
+        exes = sorted({
+            str(p)
+            for p in (
+                py_exe,
+                venv_dir / "python.exe",
+                venv_dir / "pythonw.exe",
+                base_dir / "python.exe",
+                base_dir / "pythonw.exe",
+            )
+            if p.exists()
+        })
 
     ps_lines = [
         "Remove-NetFirewallRule -DisplayName 'DirectKinect*' -ErrorAction SilentlyContinue",

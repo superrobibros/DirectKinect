@@ -14,8 +14,9 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .camera_manager import DirectKinectEngine
+from .config import BUNDLE_DIR
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR = BUNDLE_DIR / "directkinect" / "static"
 
 
 class PhoneCameraServer:

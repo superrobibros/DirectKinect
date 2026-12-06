@@ -70,7 +70,8 @@ build.bat
 
 ---
 
-## Legal & Disclaimer
+## Credits & Legal
+- **Built with**: Google Antigravity & Gemini.
 - **License**: Released under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party library and model attributions.
 - **Trademarks & Non-Affiliation**: DirectKinect is an independent, community-developed open-source interoperability project. It is **not affiliated with, endorsed by, or sponsored by Ubisoft Entertainment, Just Dance, Microsoft Corporation, or Kinect**. All trademarks and game names belong to their respective owners.
 - **No Proprietary Assets**: This repository contains zero game files, copyrighted assets, or Microsoft SDK binaries/headers.

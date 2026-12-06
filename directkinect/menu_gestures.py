@@ -1,6 +1,6 @@
 """Hands-free body menu navigation for Just Dance / Legacy Lab.
 
-Supports two selectable modes (evaluated in true Kinect v1 3D space: +X = dancer's right, +Y = up):
+Supports three selectable modes (evaluated in true Kinect v1 3D space: +X = dancer's right, +Y = up):
 
 1. Arrow Gestures ("arrows"):
    - Clap hands together in front of chest            -> Enter
@@ -10,15 +10,20 @@ Supports two selectable modes (evaluated in true Kinect v1 3D space: +X = dancer
    - Right arm raised high (hold 0.50 s)              -> Up Arrow    (repeats every 0.50 s)
    - Left arm raised high (hold 0.50 s)               -> Down Arrow  (repeats every 0.50 s)
 
-2. Xbox-Style Hand Cursor ("cursor") — Keyboard-Driven!
-   Works even in games that only accept keyboard input (no mouse required!):
-   - Hold out Right Hand                              -> Activates floating Xbox Kinect cursor ring
-   - Move hand Left / Right / Up / Down (hold 0.50 s) -> Left / Right / Up / Down Arrow (repeats)
+2. Hand Aim ("cursor") — Directional Halo + Center Dwell:
+   - Hold out Right Hand                              -> Activates floating Xbox Kinect hand cursor
+   - Aim hand Left / Right / Up / Down (hold 0.50 s)  -> Left / Right / Up / Down Arrow (repeats)
    - Hold hand steady in Center (0.85 s dwell)        -> Enter (Select, latched until you move/drop)
-   - Clap hands together in front of chest            -> Instant Enter
+   - Clap / T-Pose                                    -> Enter / Backspace
+
+3. 1:1 Air Trackpad ("trackpad") — Hand-Drag Stepping + Dwell Click Anywhere!
+   - Hold out Right Hand                              -> Engages virtual air trackpad + Xbox hand cursor
+   - Slide hand Right / Left / Up / Down              -> Fires 1 arrow per step of hand travel (1:1!)
+   - Drop & re-raise hand to clutch / reposition      -> Just like lifting your finger on a trackpad
+   - Hold hand steady ANYWHERE (0.85 s dwell) or Clap -> Enter (Select, latched until you move/drop)
    - T-Pose (BOTH arms stretched out sides, 0.55 s)   -> Backspace
 
-Shared Controls (both modes):
+Shared Controls (all modes):
    - Both hands raised to head/above (0.80 s) or F8   -> Pause / Resume Menu Control (Dance Mode)
    - Physical keyboard Esc / Backspace in Dance Mode  -> Automatically resumes Menu Control
 """
@@ -311,7 +316,7 @@ def _play_chime_async(kind: str) -> None:
 @dataclass
 class GestureFeedback:
     paused: bool = False
-    mode: str = "arrows"               # "arrows" | "cursor"
+    mode: str = "arrows"               # "arrows" | "cursor" | "trackpad"
     active_hold_label: str = ""
     active_hold_progress: float = 0.0  # 0..1
     last_action: str = ""
@@ -320,15 +325,14 @@ class GestureFeedback:
     cursor_active: bool = False
     cursor_x: float = 0.5              # 0..1 screen coords
     cursor_y: float = 0.5              # 0..1 screen coords
-    cursor_zone: str = ""              # "LEFT" | "RIGHT" | "UP" | "DOWN" | "SELECT" | "LOCKED" | "SEEK" | "BACK" | ""
+    cursor_zone: str = ""              # "LEFT" | "RIGHT" | "UP" | "DOWN" | "SELECT" | "BACK" | ""
     dwell_progress: float = 0.0        # 0..1 circular ring progress (direction or select)
-    sel_known: bool = False            # True when Smart Point knows the game's highlight position
-    sel_x: float = 0.5
-    sel_y: float = 0.5
+    anchor_x: float = 0.5              # Trackpad step anchor X (for preview overlay)
+    anchor_y: float = 0.5              # Trackpad step anchor Y (for preview overlay)
 
 
 class BodyMenuNavigator:
-    """Evaluates 3D Kinect v1 joints each frame for Arrow Gestures OR Xbox Hand Cursor."""
+    """Evaluates 3D Kinect v1 joints each frame for Arrows, Hand Aim, OR 1:1 Air Trackpad."""
 
     # Minimum hold times (seconds)
     ARROW_HOLD_SEC = 0.50
@@ -337,6 +341,13 @@ class BodyMenuNavigator:
     PAUSE_TOGGLE_HOLD_SEC = 0.80
     CURSOR_DWELL_CLICK_SEC = 0.85
 
+    # 1:1 Air Trackpad tuning (normalized hand-box travel per arrow step)
+    TRACKPAD_STEP_X = 0.145            # ~8-9 cm hand travel -> 1 Left/Right arrow
+    TRACKPAD_STEP_Y = 0.155            # ~7-8 cm hand travel -> 1 Up/Down arrow
+    TRACKPAD_MIN_STEP_INTERVAL = 0.13  # Max ~7.5 steps/sec, prevents double-bounce
+    TRACKPAD_DWELL_GRACE_SEC = 0.24    # Brief pause after stepping before gold click ring fills
+    TRACKPAD_STEP_FLASH_SEC = 0.22     # Arrow icon flash duration on floating cursor
+
     def __init__(
         self,
         key_sender: Optional[Callable[[int], None]] = None,
@@ -344,15 +355,12 @@ class BodyMenuNavigator:
         mouse_clicker: Optional[Callable[[], None]] = None,
         focus_checker: Optional[Callable[[], bool]] = None,
         key_state_checker: Optional[Callable[[int], bool]] = None,
-        visual_seeker=None,
     ) -> None:
         self._send_key = key_sender or (lambda vk: threading.Thread(target=send_game_key, args=(vk,), daemon=True).start())
         self._move_mouse = mouse_mover or move_game_cursor
         self._click_mouse = mouse_clicker or (lambda: threading.Thread(target=click_game_cursor, daemon=True).start())
         self._is_focused = focus_checker or is_legacylab_foreground
         self._is_key_down = key_state_checker or is_key_down
-        self._seeker = visual_seeker
-        self._audio_feedback_active: bool = True
 
         self.paused: bool = False
         self._last_feedback = GestureFeedback()
@@ -384,7 +392,7 @@ class BodyMenuNavigator:
         self._dir_last_fire: float = 0.0
         self._dir_fired_initial: bool = False
 
-        # Xbox Hand Cursor smoothing & hover-dwell click state
+        # Xbox Hand Cursor & 1:1 Air Trackpad state
         self._cursor_x: float = 0.5
         self._cursor_y: float = 0.5
         self._cursor_initialized: bool = False
@@ -393,29 +401,14 @@ class BodyMenuNavigator:
         self._dwell_progress: float = 0.0
         self._dwell_latched: bool = False
         self._last_click_time: float = 0.0
-
-    def _get_seeker(self):
-        if self._seeker is None:
-            from .visual_navigator import VisualTargetSeeker
-
-            def _on_step(direction: str) -> None:
-                if self._audio_feedback_active:
-                    _play_chime_async("ARROW")
-
-            self._seeker = VisualTargetSeeker(
-                key_sender=lambda vk: send_game_key(vk, hold_sec=0.04),
-                focus_checker=self._is_focused,
-                on_step_fired=_on_step,
-            )
-        return self._seeker
-
-    def _deactivate_seeker(self) -> None:
-        if self._seeker is not None:
-            self._seeker.set_target(False, 0.5, 0.5)
+        self._tp_anchor_x: float = 0.5
+        self._tp_anchor_y: float = 0.5
+        self._tp_last_step_time: float = 0.0
+        self._tp_flash_dir: str = ""
+        self._tp_flash_until: float = 0.0
 
     def close(self) -> None:
-        if self._seeker is not None:
-            self._seeker.stop()
+        pass
 
     def reset(self) -> None:
         self._clap_armed = False
@@ -429,7 +422,8 @@ class BodyMenuNavigator:
         self._cursor_initialized = False
         self._dwell_progress = 0.0
         self._dwell_latched = False
-        self._deactivate_seeker()
+        self._tp_flash_dir = ""
+        self._tp_flash_until = 0.0
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -477,10 +471,9 @@ class BodyMenuNavigator:
         dt = 0.033 if self._last_t is None else float(np.clip(t - self._last_t, 0.005, 0.20))
         self._last_t = t
 
-        self._audio_feedback_active = audio_feedback
-        mode = mode if mode in ("arrows", "cursor", "smart_cursor") else "arrows"
-        if mode != "smart_cursor":
-            self._deactivate_seeker()
+        if mode == "smart_cursor":
+            mode = "trackpad"
+        mode = mode if mode in ("arrows", "cursor", "trackpad") else "arrows"
         fb = GestureFeedback(
             paused=self.paused,
             mode=mode,
@@ -498,7 +491,6 @@ class BodyMenuNavigator:
         self._poll_physical_keys(fb, t, audio_feedback)
 
         if joints_3d is None:
-            self._deactivate_seeker()
             self._both_up_progress = max(0.0, self._both_up_progress - dt * 1.6)
             self._tpose_progress = max(0.0, self._tpose_progress - dt * 2.0)
             self._dir_progress = max(0.0, self._dir_progress - dt * 2.5)
@@ -595,7 +587,7 @@ class BodyMenuNavigator:
                 self._tpose_progress = min(1.0, self._tpose_progress + dt / self.TPOSE_BACK_HOLD_SEC)
                 fb.active_hold_label = "T-POSE -> BACKSPACE"
                 fb.active_hold_progress = self._tpose_progress
-                if mode in ("cursor", "smart_cursor"):
+                if mode in ("cursor", "trackpad"):
                     fb.cursor_active = True
                     fb.cursor_zone = "BACK"
                     fb.dwell_progress = self._tpose_progress
@@ -645,16 +637,16 @@ class BodyMenuNavigator:
 
         # ------------------------------------------------------------------
         # 4A. XBOX-STYLE HAND CURSOR MODES:
-        #     - "cursor"       (Hand Aim: directional halo + center dwell Enter)
-        #     - "smart_cursor" (Smart Point: visual screen-diff auto-seek to cursor!)
+        #     - "cursor"   (Hand Aim: directional halo + center dwell Enter)
+        #     - "trackpad" (1:1 Air Trackpad: hand-drag steps 1:1 + dwell Enter anywhere!)
         # ------------------------------------------------------------------
-        if mode in ("cursor", "smart_cursor"):
+        if mode in ("cursor", "trackpad"):
             # Engage virtual cursor whenever Right Hand is lifted above hip/waist
             # (Step 1 already returns early when BOTH hands are raised for Dance Mode pause)
             hand_engaged = hr[1] > (hip_c[1] + 0.08)
             if hand_engaged:
-                box_w = max(0.48, 1.45 * sh_w) if mode == "smart_cursor" else max(0.50, 1.55 * sh_w)
-                box_h = max(0.38, 1.15 * sh_w) if mode == "smart_cursor" else max(0.40, 1.25 * sh_w)
+                box_w = max(0.50, 1.55 * sh_w)
+                box_h = max(0.40, 1.25 * sh_w)
                 center_x = sh_r[0] + 0.02
                 center_y = sh_r[1] - 0.04
 
@@ -666,50 +658,76 @@ class BodyMenuNavigator:
                     self._cursor_y = raw_ny
                     self._dwell_anchor_x = raw_nx
                     self._dwell_anchor_y = raw_ny
+                    self._tp_anchor_x = raw_nx
+                    self._tp_anchor_y = raw_ny
+                    self._tp_last_step_time = t - self.TRACKPAD_MIN_STEP_INTERVAL
                     self._cursor_initialized = True
                     self._dwell_latched = False
                 else:
                     delta = math.hypot(raw_nx - self._cursor_x, raw_ny - self._cursor_y)
-                    alpha = 0.14 if delta < 0.01 else (0.34 if delta < 0.04 else 0.58)
+                    alpha = 0.16 if delta < 0.01 else (0.38 if delta < 0.04 else 0.62)
                     self._cursor_x += alpha * (raw_nx - self._cursor_x)
                     self._cursor_y += alpha * (raw_ny - self._cursor_y)
 
                 fb.cursor_active = True
                 fb.cursor_x = self._cursor_x
                 fb.cursor_y = self._cursor_y
+                fb.anchor_x = self._tp_anchor_x
+                fb.anchor_y = self._tp_anchor_y
 
-                use_halo_fallback = (mode == "cursor")
+                if mode == "trackpad":
+                    dx_tp = self._cursor_x - self._tp_anchor_x
+                    dy_tp = self._cursor_y - self._tp_anchor_y
+                    prog_x = abs(dx_tp) / self.TRACKPAD_STEP_X
+                    prog_y = abs(dy_tp) / self.TRACKPAD_STEP_Y
 
-                if mode == "smart_cursor":
-                    seeker = self._get_seeker()
-                    st = seeker.set_target(
-                        active=True,
-                        tx=self._cursor_x,
-                        ty=self._cursor_y,
-                        only_when_focused=only_when_focused,
-                        now=t,
-                    )
-                    fb.sel_known = st.sel_known
-                    fb.sel_x = st.sel_x
-                    fb.sel_y = st.sel_y
-                    if st.blocked_by_focus:
-                        fb.blocked_by_focus = True
+                    stepped = False
+                    if max(prog_x, prog_y) >= 1.0 and (t - self._tp_last_step_time) >= self.TRACKPAD_MIN_STEP_INTERVAL:
+                        if prog_x >= prog_y:
+                            step_dir = "RIGHT" if dx_tp > 0 else "LEFT"
+                        else:
+                            step_dir = "DOWN" if dy_tp > 0 else "UP"
 
-                    if st.state == "FALLBACK":
-                        use_halo_fallback = True
-                    elif st.state == "LOCKED":
-                        fb.cursor_zone = "LOCKED"
+                        # Snap both axes of the trackpad anchor to prevent diagonal drift
+                        self._tp_anchor_x = self._cursor_x
+                        self._tp_anchor_y = self._cursor_y
+                        self._tp_last_step_time = t
+                        self._tp_flash_dir = step_dir
+                        self._tp_flash_until = t + self.TRACKPAD_STEP_FLASH_SEC
+
+                        # Stepping to a new tile re-arms hover-dwell Enter
+                        self._dwell_anchor_x = self._cursor_x
+                        self._dwell_anchor_y = self._cursor_y
+                        self._dwell_progress = 0.0
+                        self._dwell_latched = False
+                        fb.anchor_x = self._tp_anchor_x
+                        fb.anchor_y = self._tp_anchor_y
+
+                        self._fire_key_action(step_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
+                        stepped = True
+
+                    if stepped or t < self._tp_flash_until:
+                        fb.cursor_zone = self._tp_flash_dir
+                        fb.dwell_progress = 0.0
+                    else:
+                        # Not stepping right now: if hand is moving toward a step, stay in Hand mode;
+                        # if hand is held steady anywhere (past brief post-step grace), dwell-click ENTER!
                         drift = math.hypot(self._cursor_x - self._dwell_anchor_x, self._cursor_y - self._dwell_anchor_y)
-                        if drift > 0.06:
-                            self._dwell_anchor_x = self._cursor_x
-                            self._dwell_anchor_y = self._cursor_y
+                        in_grace = (t - self._tp_last_step_time) < self.TRACKPAD_DWELL_GRACE_SEC
+                        if drift > 0.045 or in_grace:
+                            if drift > 0.045:
+                                self._dwell_anchor_x = self._cursor_x
+                                self._dwell_anchor_y = self._cursor_y
+                                self._dwell_latched = False
                             self._dwell_progress = 0.0
-                            self._dwell_latched = False
+                            fb.cursor_zone = ""
+                            fb.dwell_progress = 0.0
                         elif not self._dwell_latched and (t - self._last_click_time) >= 0.90:
                             self._dwell_progress = min(1.0, self._dwell_progress + dt / self.CURSOR_DWELL_CLICK_SEC)
+                            fb.cursor_zone = "SELECT"
                             fb.dwell_progress = self._dwell_progress
                             if self._dwell_progress >= 0.12:
-                                fb.active_hold_label = "LOCKED -> ENTER"
+                                fb.active_hold_label = "HOLD STILL -> ENTER"
                                 fb.active_hold_progress = self._dwell_progress
                             if self._dwell_progress >= 1.0:
                                 self._dwell_latched = True
@@ -719,26 +737,15 @@ class BodyMenuNavigator:
                                 fb.active_hold_label = ""
                                 fb.active_hold_progress = 0.0
                                 self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="CLICK")
-                    else:
-                        # Actively seeking the pointed tile via visual diff
-                        self._dwell_progress = 0.0
-                        self._dwell_latched = False
-                        self._dwell_anchor_x = self._cursor_x
-                        self._dwell_anchor_y = self._cursor_y
-                        fb.cursor_zone = st.last_step_dir if st.last_step_dir else "SEEK"
-                        if st.blocked_by_focus:
-                            fb.active_hold_label = "FOCUS GAME WINDOW"
-                            fb.active_hold_progress = 0.0
-                        elif st.last_step_dir:
-                            fb.active_hold_label = f"SEEKING {st.last_step_dir}..."
-                            fb.active_hold_progress = 0.55
-
-                if use_halo_fallback:
+                        else:
+                            fb.cursor_zone = ""
+                            fb.dwell_progress = 0.0
+                else:
+                    # Classic Hand Aim: Outer directional halo (0.50s) + Center dwell Enter
                     dx = self._cursor_x - 0.5
                     dy = self._cursor_y - 0.5
                     dist_center = math.hypot(dx, dy)
 
-                    # Outer directional halo -> Keyboard Arrow Keys (0.50s hold, then smooth repeat!)
                     if dist_center >= 0.24:
                         self._dwell_progress = 0.0
                         self._dwell_latched = False  # Moving re-arms center Enter select!
@@ -763,7 +770,6 @@ class BodyMenuNavigator:
                                 self._dir_last_fire = t
                                 self._fire_key_action(aim_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
                         else:
-                            # Repeat smoothly while kept aimed in that direction
                             rep_prog = float(np.clip((t - self._dir_last_fire) / self.ARROW_REPEAT_SEC, 0.0, 1.0))
                             fb.dwell_progress = rep_prog
                             fb.active_hold_label = ACTION_KEYS[aim_dir][1]
@@ -772,7 +778,6 @@ class BodyMenuNavigator:
                                 self._dir_last_fire = t
                                 self._fire_key_action(aim_dir, fb, t, only_when_focused, audio_feedback, chime="ARROW")
                     else:
-                        # Inside Center Bullseye -> Hold steady (0.85 s) to press ENTER (Xbox Dwell Select!)
                         self._dir_name = ""
                         self._dir_progress = 0.0
                         self._dir_fired_initial = False
@@ -798,13 +803,14 @@ class BodyMenuNavigator:
                                 fb.active_hold_progress = 0.0
                                 self._fire_key_action("ENTER", fb, t, only_when_focused, audio_feedback, chime="CLICK")
             else:
-                self._deactivate_seeker()
                 self._cursor_initialized = False
                 self._dir_name = ""
                 self._dir_progress = 0.0
                 self._dir_fired_initial = False
                 self._dwell_progress = 0.0
                 self._dwell_latched = False
+                self._tp_flash_dir = ""
+                self._tp_flash_until = 0.0
 
             self._last_feedback = fb
             return fb
@@ -870,8 +876,6 @@ class BodyMenuNavigator:
             return
 
         self._send_key(vk)
-        if action in ("ENTER", "BACK") and self._seeker is not None:
-            self._seeker.notify_screen_changed()
         fb.last_action = label
         fb.last_action_time = t
         if audio_feedback:

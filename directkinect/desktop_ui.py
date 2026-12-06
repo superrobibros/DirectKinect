@@ -518,7 +518,7 @@ class DirectKinectWindow(ctk.CTk):
 
         self.seg_menu_mode = ctk.CTkSegmentedButton(
             card,
-            values=["Arrows", "Hand Aim", "Smart Point"],
+            values=["Arrows", "Hand Aim", "Air Trackpad"],
             command=self._on_menu_mode_change,
             fg_color=BG_INPUT,
             unselected_color=BG_INPUT,
@@ -865,7 +865,11 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_chimes.set(cfg.menu_audio_chimes)
         self.var_menu_overlay.set(cfg.menu_cursor_overlay)
         self.var_autolaunch.set(cfg.auto_launch_with_game)
-        mode_label = {"smart_cursor": "Smart Point", "cursor": "Hand Aim"}.get(cfg.menu_control_mode, "Arrows")
+        mode_label = {
+            "trackpad": "Air Trackpad",
+            "smart_cursor": "Air Trackpad",
+            "cursor": "Hand Aim",
+        }.get(cfg.menu_control_mode, "Arrows")
         self.seg_menu_mode.set(mode_label)
         self._update_menu_legend(cfg.menu_control_mode)
 
@@ -994,10 +998,10 @@ class DirectKinectWindow(ctk.CTk):
         self.engine.update_config({"flip_horizontal": bool(self.var_flip_h.get())})
 
     def _update_menu_legend(self, mode: str) -> None:
-        if mode == "smart_cursor":
+        if mode in ("trackpad", "smart_cursor"):
             txt = (
-                "Point Right Hand at any button  →  Auto-steers highlight to cursor!\n"
-                "Once locked (Pink Ring), hold 0.85s or Clap  →  Enter\n"
+                "Slide Right Hand L/R/U/D  →  Steps 1:1 with your hand (drop to clutch)\n"
+                "Hold Hand Still Anywhere (0.85s) or Clap  →  Enter\n"
                 "T-Pose (0.55s)  →  Backspace   ·   Both Hands Up / F8  →  Dance Mode"
             )
         elif mode == "cursor":
@@ -1015,9 +1019,9 @@ class DirectKinectWindow(ctk.CTk):
         self.lbl_menu_legend.configure(text=txt)
 
     def _on_menu_mode_change(self, val: str) -> None:
-        if "Smart" in val:
-            mode = "smart_cursor"
-            msg = "Smart Point ON — point at any tile and highlight chases your hand!"
+        if "Trackpad" in val:
+            mode = "trackpad"
+            msg = "1:1 Air Trackpad ON — slide hand to step tiles, hold still to select!"
         elif "Hand" in val:
             mode = "cursor"
             msg = "Switched to Hand Aim cursor mode"
@@ -1150,7 +1154,7 @@ class DirectKinectWindow(ctk.CTk):
             st = self.engine.get_status()
             show_ring = (
                 cfg.menu_gestures_enabled
-                and cfg.menu_control_mode in ("cursor", "smart_cursor")
+                and cfg.menu_control_mode in ("cursor", "trackpad", "smart_cursor")
                 and cfg.menu_cursor_overlay
                 and not st.get("menu_paused", False)
                 and bool(st.get("cursor_active", False))

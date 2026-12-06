@@ -49,7 +49,7 @@ You can also click **Remove** next to any downloaded model to reclaim disk space
 
 ## Hands-Free Body Menu Control
 
-Choose between **Arrows**, **Hand Aim**, or **Smart Point** right inside **Body Menu Control**:
+Choose between **Arrows**, **Hand Aim**, or **Air Trackpad** right inside **Body Menu Control**:
 
 ### Arrows Mode (0.5 s hold prevents accidental triggers)
 | Gesture | Action | Notes |
@@ -67,14 +67,14 @@ Choose between **Arrows**, **Hand Aim**, or **Smart Point** right inside **Body 
 | **Hold Hand Steady in Center (0.85 s)** or **Clap** | Sends `Enter` (Select) |
 | **T-Pose** (both arms out to sides, 0.55 s) | Sends `Backspace` |
 
-### Smart Point Mode (Visual Auto-Seek for Keyboard-Only Menus!)
-Point your hand directly at **any button or song tile** on screen — DirectKinect watches the game's selection highlight move via fast downscaled window-diffing (with animated background noise rejection) and automatically steers arrow keys until the highlight lands right under your hand:
+### Air Trackpad Mode (1:1 Hand-Drag Stepping + Dwell Click Anywhere!)
+Feels like grabbing and sliding the song carousel or navigating a laptop trackpad in mid-air:
 | Gesture | Action |
 |---|---|
-| **Point Right Hand at Any Tile / Button** | Highlight automatically steps (`←`/`→`/`↑`/`↓`) to your cursor |
-| **Wait for Pink Lock Ring + Hold 0.85 s** (or **Clap**) | Sends `Enter` (Select) |
+| **Lift Right Hand & Slide L / R / U / D** | Fires `←` / `→` / `↑` / `↓` 1:1 with every step of hand travel |
+| **Drop Hand & Re-Raise** | Clutches / repositions your hand without sending keys |
+| **Hold Hand Still Anywhere (0.85 s)** or **Clap** | Sends `Enter` (Select) |
 | **T-Pose** (both arms out to sides, 0.55 s) | Sends `Backspace` |
-*(Note: works best in **Windowed** or **Borderless Fullscreen**; if exclusive fullscreen blocks window capture, it seamlessly falls back to **Hand Aim**.)*
 
 ### Shared Dance Mode Controls
 | Gesture / Key | Action |

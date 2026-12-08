@@ -229,18 +229,25 @@ class _OnnxHeavyGpuBackend:
 
     def _crop_roi(self, rgb: np.ndarray, roi: Optional[tuple[float, float, float]]) -> tuple[np.ndarray, float, float, float]:
         h, w = rgb.shape[:2]
+        full_side = float(max(w, h))
         if roi is None:
-            side = float(max(w, h))
+            side = full_side
             cx, cy = w * 0.5, h * 0.5
         else:
             cx, cy, side = roi
-            side = float(np.clip(side, min(w, h) * 0.42, max(w, h) * 1.35))
-            cx = float(np.clip(cx, 0.0, w))
-            cy = float(np.clip(cy, 0.0, h))
+            side = float(np.clip(side, min(w, h) * 0.50, full_side))
+            if side >= w:
+                cx = w * 0.5
+            else:
+                cx = float(np.clip(cx, side * 0.5, w - side * 0.5))
+            if side >= h:
+                cy = h * 0.5
+            else:
+                cy = float(np.clip(cy, side * 0.5, h - side * 0.5))
 
         x0 = cx - side * 0.5
         y0 = cy - side * 0.5
-        # Affine warp from [x0..x0+side, y0..y0+side] -> [0..256, 0..256] (handles out-of-bounds cleanly!)
+        # Affine warp from [x0..x0+side, y0..y0+side] -> [0..256, 0..256]
         scale = 256.0 / side
         M = np.array([
             [scale, 0.0, -x0 * scale],
@@ -262,7 +269,7 @@ class _OnnxHeavyGpuBackend:
         lm_raw, score_raw, seg_raw, _hm, world_raw = self.sess.run(None, {self.input_name: inp})
         score = float(score_raw.reshape(-1)[0])
 
-        # If tight ROI lost the dancer, immediately retry full-frame once
+        # If zoomed ROI lost the dancer, immediately retry full-frame once
         if score < self.min_presence and self._roi is not None:
             self._roi = None
             crop, x0, y0, side = self._crop_roi(rgb, None)
@@ -298,24 +305,35 @@ class _OnnxHeavyGpuBackend:
             for i in range(33)
         ]
 
-        # Update dynamic ROI for next frame using BlazePose auxiliary ROI landmarks 33 (center) & 34 (radius)
-        c_x = x0 + (float(lm[33, 0]) / 256.0) * side
-        c_y = y0 + (float(lm[33, 1]) / 256.0) * side
-        r_x = x0 + (float(lm[34, 0]) / 256.0) * side
-        r_y = y0 + (float(lm[34, 1]) / 256.0) * side
-        radius = math.hypot(r_x - c_x, r_y - c_y)
-        new_side = radius * 2.0 * 1.25
-        if math.isfinite(c_x) and math.isfinite(c_y) and math.isfinite(new_side) and new_side > 120.0:
-            if self._roi is None:
-                self._roi = (c_x, c_y, new_side)
+        # Compute a drift-free, strictly image-clamped ROI from visible body landmarks.
+        # Only zoom in when the dancer is small/far away; when they already fill most of the
+        # frame, stay on the clean centered full-frame square so arms/feet are never clipped
+        # and the ROI can never drift off-screen or explode.
+        vis_idx = np.where((vis >= 0.35) & np.isfinite(px) & np.isfinite(py))[0]
+        if vis_idx.size >= 6:
+            vx = np.clip(px[vis_idx], 0.0, float(w))
+            vy = np.clip(py[vis_idx], 0.0, float(h))
+            bw = float(vx.max() - vx.min())
+            bh = float(vy.max() - vy.min())
+            desired_side = max(bw, bh) * 1.85
+            if desired_side >= float(min(w, h)) * 0.80:
+                # Dancer already fills frame -> use stable full-frame letterbox (zero drift, no arm clipping!)
+                self._roi = None
             else:
-                # Smooth ROI slightly so the bounding box stays rock-steady
-                ocx, ocy, oside = self._roi
-                self._roi = (
-                    0.65 * ocx + 0.35 * c_x,
-                    0.65 * ocy + 0.35 * c_y,
-                    0.75 * oside + 0.25 * new_side,
-                )
+                target_cx = 0.5 * float(vx.min() + vx.max())
+                target_cy = 0.5 * float(vy.min() + vy.max())
+                target_side = max(desired_side, float(min(w, h)) * 0.72)
+                if self._roi is None:
+                    self._roi = (target_cx, target_cy, target_side)
+                else:
+                    ocx, ocy, oside = self._roi
+                    self._roi = (
+                        0.70 * ocx + 0.30 * target_cx,
+                        0.70 * ocy + 0.30 * target_cy,
+                        0.75 * oside + 0.25 * target_side,
+                    )
+        else:
+            self._roi = None
 
         mask_320 = None
         if need_mask:

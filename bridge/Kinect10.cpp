@@ -406,10 +406,10 @@ static bool ReadSharedPose(SharedPoseV1* out) {
         }
     }
 
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    for (int attempt = 0; attempt < 16; ++attempt) {
         uint32_t s1 = g_poseView->seq;
         if (s1 & 1U) {
-            Sleep(0);
+            Sleep(attempt >= 4 ? 1 : 0);
             continue;
         }
         MemoryBarrier();
@@ -435,7 +435,7 @@ static bool ReadSharedPose(SharedPoseV1* out) {
             }
             return true;
         }
-        Sleep(0);
+        Sleep(attempt >= 4 ? 1 : 0);
     }
     return false;
 }

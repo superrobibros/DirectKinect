@@ -505,6 +505,7 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_focused = tk.BooleanVar(value=self.engine.config.menu_only_when_focused)
         self.var_menu_chimes = tk.BooleanVar(value=self.engine.config.menu_audio_chimes)
         self.var_menu_overlay = tk.BooleanVar(value=self.engine.config.menu_cursor_overlay)
+        self.var_menu_auto_dance = tk.BooleanVar(value=self.engine.config.menu_auto_dance_mode)
 
         ctk.CTkSwitch(
             card,
@@ -562,6 +563,18 @@ class DirectKinectWindow(ctk.CTk):
             opts_row,
             text="Ring HUD",
             variable=self.var_menu_overlay,
+            fg_color=JD_PINK,
+            hover_color=JD_PINK_HOVER,
+            border_color=BORDER_BRIGHT,
+            checkbox_width=17,
+            checkbox_height=17,
+            font=ctk.CTkFont(size=11),
+            command=self._on_menu_settings_toggle,
+        ).pack(side="left", padx=(0, 10))
+        ctk.CTkCheckBox(
+            opts_row,
+            text="Auto Dance",
+            variable=self.var_menu_auto_dance,
             fg_color=JD_PINK,
             hover_color=JD_PINK_HOVER,
             border_color=BORDER_BRIGHT,
@@ -864,6 +877,7 @@ class DirectKinectWindow(ctk.CTk):
         self.var_menu_focused.set(cfg.menu_only_when_focused)
         self.var_menu_chimes.set(cfg.menu_audio_chimes)
         self.var_menu_overlay.set(cfg.menu_cursor_overlay)
+        self.var_menu_auto_dance.set(cfg.menu_auto_dance_mode)
         self.var_autolaunch.set(cfg.auto_launch_with_game)
         mode_label = {
             "trackpad": "Air Trackpad",
@@ -1000,21 +1014,21 @@ class DirectKinectWindow(ctk.CTk):
     def _update_menu_legend(self, mode: str) -> None:
         if mode in ("trackpad", "smart_cursor"):
             txt = (
-                "Slide Right Hand L/R/U/D  →  Steps 1:1 (hold screen edges to auto-scroll)\n"
-                "Hold Hand Still Anywhere (0.85s) or Clap  →  Enter\n"
-                "T-Pose (0.55s)  →  Backspace   ·   Both Hands Up / F8  →  Dance Mode"
+                "Slide Right Hand L/R/U/D  →  Steps 1:1 (hold edges to auto-scroll)\n"
+                "Hold Still (0.85s) or Clap  →  Enter  ·  T-Pose (0.55s)  →  Back\n"
+                "Auto Dance Mode locks on dancing · Resume: Hold Both Hands STILL (2s) or F8"
             )
         elif mode == "cursor":
             txt = (
                 "Hold Out Right Hand  →  Aim Floating Cursor Ring\n"
-                "Aim L/R/U/D (0.5s)  →  Arrow Keys (repeats)\n"
-                "Hold Center (0.85s) or Clap  →  Enter  ·  T-Pose → Back"
+                "Aim L/R/U/D (0.5s)  →  Arrows  ·  Center (0.85s) / Clap  →  Enter\n"
+                "Auto Dance Mode locks on dancing · Resume: Hold Both Hands STILL (2s) or F8"
             )
         else:
             txt = (
-                "Clap Hands  →  Enter   ·   T-Pose (0.55s)  →  Backspace\n"
-                "Right / Left Arm Out (0.5s)  →  → Right / ← Left\n"
-                "Right / Left Arm Up (0.5s)   →  ↑ Up / ↓ Down"
+                "Clap  →  Enter · T-Pose (0.55s)  →  Back · Arms Out/Up (0.5s)  →  Arrows\n"
+                "Auto Dance Mode locks when you start dancing (never unlocks mid-song!)\n"
+                "Resume Menu: Hold Both Hands HIGH & STILL (2s), F8, Esc, or Backspace"
             )
         self.lbl_menu_legend.configure(text=txt)
 
@@ -1038,6 +1052,7 @@ class DirectKinectWindow(ctk.CTk):
             "menu_only_when_focused": bool(self.var_menu_focused.get()),
             "menu_audio_chimes": bool(self.var_menu_chimes.get()),
             "menu_cursor_overlay": bool(self.var_menu_overlay.get()),
+            "menu_auto_dance_mode": bool(self.var_menu_auto_dance.get()),
         })
 
     def _on_menu_pause_toggle(self) -> None:

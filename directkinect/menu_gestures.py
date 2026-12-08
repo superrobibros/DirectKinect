@@ -351,6 +351,11 @@ class BodyMenuNavigator:
     TRACKPAD_EDGE_HOLD_SEC = 0.28      # Initial hold at screen edge before auto-scroll starts
     TRACKPAD_EDGE_REPEAT_SEC = 0.36    # Smooth auto-scroll repeat interval at screen edge
 
+    # Auto Dance Mode & Anti-Accidental Unlock tuning
+    RESUME_STILL_HOLD_SEC = 2.0        # Must hold BOTH hands high & STILL for 2.0s to exit Dance Mode
+    AUTO_DANCE_FAST_SEC = 1.2          # Active dancing duration to auto-lock right after Enter
+    AUTO_DANCE_NORMAL_SEC = 2.0        # Active dancing duration to auto-lock anytime
+
     def __init__(
         self,
         key_sender: Optional[Callable[[int], None]] = None,
@@ -369,11 +374,22 @@ class BodyMenuNavigator:
         self._last_feedback = GestureFeedback()
         self._last_t: Optional[float] = None
 
-        # Keyboard state edges (F8 toggle & Esc/Backspace auto-resume from Dance Mode)
+        # Keyboard state edges (F8 toggle, Esc/Backspace auto-resume, Enter song-start hint)
         self._prev_f8 = False
         self._prev_esc = False
         self._prev_back = False
+        self._prev_enter = False
         self._last_injected_back_time: float = 0.0
+        self._last_enter_time: float = -100.0
+
+        # Auto Dance Mode motion tracking (smoothed m/s speeds)
+        self._prev_hl: Optional[np.ndarray] = None
+        self._prev_hr: Optional[np.ndarray] = None
+        self._prev_hip: Optional[np.ndarray] = None
+        self._smooth_l_speed: float = 0.0
+        self._smooth_r_speed: float = 0.0
+        self._smooth_hip_speed: float = 0.0
+        self._dance_progress: float = 0.0
 
         # Clap detector state
         self._clap_armed: bool = False
@@ -434,6 +450,13 @@ class BodyMenuNavigator:
         self._tp_edge_dir = ""
         self._tp_edge_progress = 0.0
         self._tp_edge_fired = False
+        self._dance_progress = 0.0
+        self._prev_hl = None
+        self._prev_hr = None
+        self._prev_hip = None
+        self._smooth_l_speed = 0.0
+        self._smooth_r_speed = 0.0
+        self._smooth_hip_speed = 0.0
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
@@ -444,6 +467,10 @@ class BodyMenuNavigator:
         f8 = self._is_key_down(VK_F8)
         esc = self._is_key_down(VK_ESCAPE)
         back = self._is_key_down(VK_BACK)
+        enter = self._is_key_down(VK_RETURN)
+
+        if enter and not self._prev_enter:
+            self._last_enter_time = t
 
         if f8 and not self._prev_f8:
             self.paused = not self.paused
@@ -467,6 +494,7 @@ class BodyMenuNavigator:
         self._prev_f8 = f8
         self._prev_esc = esc
         self._prev_back = back
+        self._prev_enter = enter
 
     def update(
         self,
@@ -475,6 +503,7 @@ class BodyMenuNavigator:
         mode: str = "arrows",
         only_when_focused: bool = True,
         audio_feedback: bool = True,
+        auto_dance_mode: bool = True,
         now: Optional[float] = None,
     ) -> GestureFeedback:
         t = time.monotonic() if now is None else now
@@ -528,15 +557,66 @@ class BodyMenuNavigator:
 
         sh_w = float(max(0.24, np.linalg.norm(sh_r[:2] - sh_l[:2])))
 
+        # Update smoothed limb & hip speeds (m/s) for Auto Dance Mode & Still-Hold Unlock
+        if self._prev_hl is not None and self._prev_hr is not None and self._prev_hip is not None:
+            l_spd = float(np.linalg.norm(hl - self._prev_hl)) / dt
+            r_spd = float(np.linalg.norm(hr - self._prev_hr)) / dt
+            h_spd = float(np.linalg.norm(hip_c - self._prev_hip)) / dt
+            self._smooth_l_speed = 0.60 * self._smooth_l_speed + 0.40 * min(l_spd, 6.0)
+            self._smooth_r_speed = 0.60 * self._smooth_r_speed + 0.40 * min(r_spd, 6.0)
+            self._smooth_hip_speed = 0.65 * self._smooth_hip_speed + 0.35 * min(h_spd, 4.0)
+        self._prev_hl = hl.copy()
+        self._prev_hr = hr.copy()
+        self._prev_hip = hip_c.copy()
+
         # ------------------------------------------------------------------
-        # 1. Both hands raised to head/above (0.80 s) -> Pause / Resume Dance Mode
+        # 1. Dance Mode Pause / Safe Still-Hold Resume
+        #    - Entering Dance Mode: Both hands up (0.80 s) OR Auto-Detect dancing OR F8
+        #    - Exiting Dance Mode:  Both hands HIGH above head & COMPLETELY STILL (2.0 s)
+        #                           OR F8 / Esc / Backspace — NEVER accidentally triggered mid-song!
         # ------------------------------------------------------------------
         r_raised_for_toggle = (hr[1] >= head[1] - 0.08) or (el_r[1] >= sh_r[1] + 0.04 and hr[1] >= sh_c[1] + 0.14)
         l_raised_for_toggle = (hl[1] >= head[1] - 0.08) or (el_l[1] >= sh_l[1] + 0.04 and hl[1] >= sh_c[1] + 0.14)
+        both_high_still = (
+            hr[1] >= head[1] + 0.02
+            and hl[1] >= head[1] + 0.02
+            and self._smooth_l_speed < 0.22
+            and self._smooth_r_speed < 0.22
+            and self._smooth_hip_speed < 0.16
+        )
         both_hands_down = (hr[1] < sh_c[1] + 0.02) and (hl[1] < sh_c[1] + 0.02)
 
         if both_hands_down:
             self._both_up_latched = False
+
+        if self.paused:
+            # In Dance Mode: ONLY unlock if BOTH hands are held high AND dead-still for 2.0s!
+            if both_high_still and not self._both_up_latched and (t - self._last_toggle_time) >= 1.5:
+                self._both_up_progress = min(1.0, self._both_up_progress + dt / self.RESUME_STILL_HOLD_SEC)
+                if self._both_up_progress >= 0.15:
+                    fb.active_hold_label = "HOLD STILL TO RESUME MENU..."
+                    fb.active_hold_progress = self._both_up_progress
+                if self._both_up_progress >= 1.0:
+                    self.paused = False
+                    self._both_up_latched = True
+                    self._both_up_progress = 0.0
+                    self._dance_progress = 0.0
+                    self._last_toggle_time = t
+                    fb.paused = False
+                    fb.active_hold_label = ""
+                    fb.active_hold_progress = 0.0
+                    fb.last_action = "MENU CONTROL ACTIVE"
+                    fb.last_action_time = t
+                    if audio_feedback:
+                        _play_chime_async("RESUME")
+            else:
+                # Moving/dancing resets the unlock bar quickly so dance moves never unlock!
+                self._both_up_progress = max(0.0, self._both_up_progress - dt * 3.0)
+                if self._both_up_progress > 0.15:
+                    fb.active_hold_label = "HOLD STILL TO RESUME MENU..."
+                    fb.active_hold_progress = self._both_up_progress
+            self._last_feedback = fb
+            return fb
 
         if r_raised_for_toggle and l_raised_for_toggle:
             self._dir_name = ""
@@ -544,33 +624,59 @@ class BodyMenuNavigator:
             self._dir_fired_initial = False
             self._tpose_progress = 0.0
             self._dwell_progress = 0.0
+            self._dance_progress = 0.0
             if not self._both_up_latched and (t - self._last_toggle_time) >= 1.2:
                 self._both_up_progress = min(1.0, self._both_up_progress + dt / self.PAUSE_TOGGLE_HOLD_SEC)
-                fb.active_hold_label = "RESUMING MENU..." if self.paused else "PAUSING (DANCE MODE)..."
+                fb.active_hold_label = "PAUSING (DANCE MODE)..."
                 fb.active_hold_progress = self._both_up_progress
                 if self._both_up_progress >= 1.0:
-                    self.paused = not self.paused
+                    self.paused = True
                     self._both_up_latched = True
                     self._both_up_progress = 0.0
                     self._last_toggle_time = t
-                    fb.paused = self.paused
+                    fb.paused = True
                     fb.active_hold_label = ""
                     fb.active_hold_progress = 0.0
-                    fb.last_action = "DANCE MODE (MENU PAUSED)" if self.paused else "MENU CONTROL ACTIVE"
+                    fb.last_action = "DANCE MODE (MENU PAUSED)"
                     fb.last_action_time = t
                     if audio_feedback:
-                        _play_chime_async("PAUSE" if self.paused else "RESUME")
+                        _play_chime_async("PAUSE")
             self._last_feedback = fb
             return fb
         else:
             self._both_up_progress = max(0.0, self._both_up_progress - dt * 2.0)
 
-        if self.paused:
-            if self._both_up_progress > 0.05:
-                fb.active_hold_label = "RESUMING MENU..."
-                fb.active_hold_progress = self._both_up_progress
-            self._last_feedback = fb
-            return fb
+        # ------------------------------------------------------------------
+        # 1B. Automatic Dance Mode Detection when user starts dancing in a song!
+        #     Triggers on multi-limb rhythmic dancing (both arms active OR body+arms),
+        #     never on normal single-hand menu cursor movement.
+        # ------------------------------------------------------------------
+        if auto_dance_mode and (t - self._last_toggle_time) >= 1.5:
+            both_arms_active = (self._smooth_l_speed >= 0.34) and (self._smooth_r_speed >= 0.34)
+            left_lifted_dancing = (hl[1] > hip_c[1] + 0.10) and (self._smooth_l_speed >= 0.44) and (self._smooth_r_speed >= 0.28)
+            full_body_groove = (self._smooth_hip_speed >= 0.22) and ((self._smooth_l_speed + self._smooth_r_speed) >= 0.55)
+            is_dancing = both_arms_active or left_lifted_dancing or full_body_groove
+            if is_dancing:
+                recently_started_song = (t - self._last_enter_time) <= 25.0
+                target_sec = self.AUTO_DANCE_FAST_SEC if recently_started_song else self.AUTO_DANCE_NORMAL_SEC
+                self._dance_progress = min(1.0, self._dance_progress + dt / target_sec)
+                if self._dance_progress >= 1.0:
+                    self.paused = True
+                    self.reset()
+                    self._both_up_latched = True
+                    self._last_toggle_time = t
+                    fb.paused = True
+                    fb.cursor_active = False
+                    fb.active_hold_label = ""
+                    fb.active_hold_progress = 0.0
+                    fb.last_action = "DANCE MODE (AUTO)"
+                    fb.last_action_time = t
+                    if audio_feedback:
+                        _play_chime_async("PAUSE")
+                    self._last_feedback = fb
+                    return fb
+            else:
+                self._dance_progress = max(0.0, self._dance_progress - dt * 0.90)
 
         # ------------------------------------------------------------------
         # 2. T-Pose (BOTH arms stretched out to sides, hold 0.55 s) -> BACKSPACE
@@ -941,6 +1047,8 @@ class BodyMenuNavigator:
             return
 
         self._send_key(vk)
+        if action == "ENTER":
+            self._last_enter_time = t
         fb.last_action = label
         fb.last_action_time = t
         if audio_feedback:

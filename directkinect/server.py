@@ -68,17 +68,18 @@ class PhoneCameraServer:
                         data: bytes = msg["bytes"]
                         if self.engine.config.source != "phone":
                             self.engine.update_config({"source": "phone"})
-                        ok = await asyncio.to_thread(self.engine.push_phone_jpeg, data)
+                        # O(1) raw-bytes handoff (no threadpool or wasted decode on dropped frames!)
+                        ok = self.engine.push_phone_jpeg(data)
                         frame_counter += 1
-                        st = self.engine.get_status()
+                        ack = self.engine.get_phone_ack_snapshot()
                         await websocket.send_text(json.dumps({
                             "ack": frame_counter,
                             "ok": ok,
-                            "tracked": st["tracked"],
-                            "fps": st["fps"],
-                            "conf": st["avg_confidence"],
-                            "inf_ms": st["inference_ms"],
-                            "client_connected": st["client"]["connected"],
+                            "tracked": ack["tracked"],
+                            "fps": ack["fps"],
+                            "conf": ack["conf"],
+                            "inf_ms": ack["inf_ms"],
+                            "client_connected": ack["client_connected"],
                         }))
                     elif msg.get("text"):
                         try:

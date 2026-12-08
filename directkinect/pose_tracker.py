@@ -210,6 +210,8 @@ class _OnnxHeavyGpuBackend:
 
         sess_opts = ort.SessionOptions()
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        sess_opts.intra_op_num_threads = 2
         self.sess = ort.InferenceSession(str(model_path), sess_options=sess_opts, providers=providers)
         self.active_provider = self.sess.get_providers()[0]
         self.input_name = self.sess.get_inputs()[0].name
@@ -269,15 +271,18 @@ class _OnnxHeavyGpuBackend:
         lm_raw, score_raw, seg_raw, _hm, world_raw = self.sess.run(None, {self.input_name: inp})
         score = float(score_raw.reshape(-1)[0])
 
+        # Stay locked through fast motion blur / back-turns when already tracking
+        eff_thresh = min(0.20, self.min_presence) if self._miss_streak == 0 else self.min_presence
+
         # If zoomed ROI lost the dancer, immediately retry full-frame once
-        if score < self.min_presence and self._roi is not None:
+        if score < eff_thresh and self._roi is not None:
             self._roi = None
             crop, x0, y0, side = self._crop_roi(rgb, None)
             inp = (crop.astype(np.float32) * (1.0 / 255.0))[None, ...]
             lm_raw, score_raw, seg_raw, _hm, world_raw = self.sess.run(None, {self.input_name: inp})
             score = float(score_raw.reshape(-1)[0])
 
-        if score < self.min_presence:
+        if score < eff_thresh:
             self._miss_streak += 1
             if self._miss_streak >= 3:
                 self._roi = None
@@ -422,16 +427,17 @@ class SkeletonOneEuroFilter:
         if smoothing <= 0.01:
             return joints
         s = float(np.clip(smoothing, 0.0, 1.0))
-        min_cutoff = 7.5 * (1.0 - s) + 1.2 * s
-        beta = 6.0 * (1.0 - s) + 1.0 * s
+        # High velocity-adaptation beta keeps Extreme song arm whips lag-free while damping idle jitter
+        min_cutoff = 9.0 * (1.0 - s) + 2.2 * s
+        beta = 16.0 * (1.0 - s) + 4.0 * s
 
         out = joints.copy()
         for i in range(joints.shape[0]):
             if joints[i, 3] < 0.15:
                 continue
-            out[i, 0] = self._channels[i][0].filter(float(joints[i, 0]), t, min_cutoff, beta)
-            out[i, 1] = self._channels[i][1].filter(float(joints[i, 1]), t, min_cutoff, beta)
-            out[i, 2] = self._channels[i][2].filter(float(joints[i, 2]), t, min_cutoff, beta)
+            out[i, 0] = self._channels[i][0].filter(float(joints[i, 0]), t, min_cutoff, beta, d_cutoff=2.0)
+            out[i, 1] = self._channels[i][1].filter(float(joints[i, 1]), t, min_cutoff, beta, d_cutoff=2.0)
+            out[i, 2] = self._channels[i][2].filter(float(joints[i, 2]), t, min_cutoff, beta, d_cutoff=2.0)
         return out
 
 
@@ -475,6 +481,7 @@ class DirectKinectPoseTracker:
         self._last_good_2d: Optional[np.ndarray] = None
         self._last_good_mask: Optional[np.ndarray] = None
         self._last_good_time: float = 0.0
+        self._back_facing: bool = False
 
         self._load_model()
 
@@ -562,6 +569,7 @@ class DirectKinectPoseTracker:
         self._last_good_2d = None
         self._last_good_mask = None
         self._last_good_time = 0.0
+        self._back_facing = False
 
     @staticmethod
     def _vis(lm) -> float:
@@ -641,17 +649,30 @@ class DirectKinectPoseTracker:
         ]
 
         joints_3d = np.zeros((20, 4), dtype=np.float32)
+        raw_confs = np.zeros(20, dtype=np.float32)
         s = float(np.clip(body_scale, 0.5, 1.8))
+        torso_ok = (0.5 * (c(11) + c(12))) >= 0.30
         for i, (pt, conf) in enumerate(pts3):
             rel = (pt - hip_c_3) * s
             kx = root_x - float(rel[0])
             ky = root_y - float(rel[1])
             kz = max(0.45, root_z + float(rel[2]))
 
-            c_out = float(np.clip(conf, 0.0, 1.0))
-            if i in UPPER_BODY_JOINTS and c_out >= 0.20:
-                c_out = max(c_out, 0.55)
+            c_raw = float(np.clip(conf, 0.0, 1.0))
+            raw_confs[i] = c_raw
+            c_out = c_raw
+            if i in UPPER_BODY_JOINTS:
+                if c_out >= 0.18:
+                    c_out = max(c_out, 0.55)
+                elif torso_ok:
+                    # Keep briefly occluded arms/head INFERRED (never NOT_TRACKED mid-spin!)
+                    c_out = max(c_out, 0.35)
             joints_3d[i] = (kx, ky, kz, c_out)
+
+        # Keep HEAD safely above SHOULDER_CENTER when facing away (nose/ears occluded)
+        if torso_ok and (raw_confs[3] < 0.40 or joints_3d[3, 1] < joints_3d[2, 1] + 0.08):
+            joints_3d[3, 1] = max(float(joints_3d[3, 1]), float(joints_3d[2, 1] + 0.18 * s))
+            joints_3d[3, 3] = max(float(joints_3d[3, 3]), 0.55)
 
         hip_c_2 = hip_2d
         sh_c_2 = sh_2d
@@ -673,7 +694,36 @@ class DirectKinectPoseTracker:
         for i, pt in enumerate(pts2):
             joints_2d[i] = (float(pt[0]), float(pt[1]), joints_3d[i, 3])
 
-        return joints_3d, joints_2d, root_z
+        # Kinect v1 authentic back-facing L<->R canonicalization:
+        # Real Xbox 360 Kinect v1 depth tracking is front-biased (non-anatomical from behind),
+        # so when a dancer faces away, the +X side of the screen stays SHOULDER/HAND_RIGHT and
+        # -X stays SHOULDER/HAND_LEFT. BlazePose swaps L<->R from behind (and flickers during
+        # turns), which breaks back-facing moves & spins. Canonicalize with clean hysteresis!
+        sh_dx = float(joints_3d[8, 0] - joints_3d[4, 0])
+        hip_dx = float(joints_3d[16, 0] - joints_3d[12, 0])
+        if not self._back_facing:
+            if sh_dx < -0.05 and hip_dx < 0.04:
+                self._back_facing = True
+        else:
+            if sh_dx > 0.05 and hip_dx > -0.04:
+                self._back_facing = False
+
+        if self._back_facing:
+            for l_idx, r_idx in (
+                (4, 8), (5, 9), (6, 10), (7, 11),
+                (12, 16), (13, 17), (14, 18), (15, 19),
+            ):
+                tmp3 = joints_3d[l_idx].copy()
+                joints_3d[l_idx] = joints_3d[r_idx]
+                joints_3d[r_idx] = tmp3
+                tmp2 = joints_2d[l_idx].copy()
+                joints_2d[l_idx] = joints_2d[r_idx]
+                joints_2d[r_idx] = tmp2
+                tmpc = raw_confs[l_idx]
+                raw_confs[l_idx] = raw_confs[r_idx]
+                raw_confs[r_idx] = tmpc
+
+        return joints_3d, joints_2d, root_z, raw_confs
 
     @staticmethod
     def _build_skeleton_mask(joints_2d: np.ndarray) -> np.ndarray:
@@ -752,7 +802,7 @@ class DirectKinectPoseTracker:
         empty_mask = np.zeros((240, 320), dtype=np.uint8)
 
         if lm2d is None or lm3d is None:
-            if self._last_good_3d is not None and (now_mono - self._last_good_time) < 0.25:
+            if self._last_good_3d is not None and (now_mono - self._last_good_time) < 0.30:
                 hx = float(self._last_good_3d[0, 0])
                 hz = max(0.1, float(self._last_good_3d[0, 2]))
                 screen_x = float(np.clip((285.63 * hx / hz + 160.0) / 320.0, 0.0, 1.0))
@@ -779,9 +829,17 @@ class DirectKinectPoseTracker:
                 backend_label=self.backend_label,
             )
 
-        joints_3d, joints_2d, root_z = self._build_kinect_joints(
+        joints_3d, joints_2d, root_z, raw_confs = self._build_kinect_joints(
             lm2d, lm3d, depth_mode, target_distance_m, body_scale
         )
+
+        # Suppress impossible 1-frame low-confidence limb teleports during Extreme spins/occlusions
+        if self._last_good_3d is not None and (now_mono - self._last_good_time) < 0.08:
+            for j_idx in (5, 6, 7, 9, 10, 11, 13, 14, 15, 17, 18, 19):
+                jump = float(np.linalg.norm(joints_3d[j_idx, :3] - self._last_good_3d[j_idx, :3]))
+                if jump > 0.72 and raw_confs[j_idx] < 0.65:
+                    joints_3d[j_idx, :3] = 0.65 * self._last_good_3d[j_idx, :3] + 0.35 * joints_3d[j_idx, :3]
+
         joints_3d = self._filter.apply(joints_3d, now_mono, smoothing)
 
         mask_out = empty_mask

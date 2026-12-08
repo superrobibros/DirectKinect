@@ -58,6 +58,7 @@ class AppConfig:
     menu_cursor_overlay: bool = True
     menu_only_when_focused: bool = True
     menu_audio_chimes: bool = True
+    menu_auto_dance_mode: bool = True
     http_port: int = 8765
     https_port: int = 8766
     preferred_lan_ip: str = ""

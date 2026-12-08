@@ -80,8 +80,10 @@ Feels like grabbing and sliding the song carousel or navigating a laptop trackpa
 ### Shared Dance Mode Controls
 | Gesture / Key | Action |
 |---|---|
-| **Both Hands Up** (head level, 0.8 s) or **`F8`** | Pause / Resume **Dance Mode** so moves don't trigger menus mid-song |
-| Physical **`Esc`** / **`Backspace`** | Automatically exits Dance Mode if you quit a song manually |
+| **Auto Dance Mode** (ON by default) | Automatically locks Dance Mode as soon as you start dancing (1.2 s right after `Enter`, or 2.0 s anytime) |
+| **Both Hands Up** (head level, 0.8 s) or **`F8`** | Manually enter **Dance Mode** anytime |
+| **Hold Both Hands HIGH & STILL** (above head, 2.0 s) | Safely resume Menu Control after a song (waving/dancing overhead never accidentally unlocks!) |
+| Physical **`F8`** / **`Esc`** / **`Backspace`** | Instant resume Menu Control from Dance Mode |
 
 ---
 

@@ -171,10 +171,10 @@ class DirectKinectEngine:
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
-        # Phone stream state (latest frame wins, event-driven instant wakeup)
+        # Phone stream state (latest raw WebP/JPEG bytes win; decoded only when engine processes)
         self._phone_lock = threading.Lock()
         self._phone_event = threading.Event()
-        self._phone_frame: Optional[np.ndarray] = None
+        self._phone_jpeg: Optional[bytes] = None
         self._phone_seq: int = 0
         self._phone_last_ts: float = 0.0
         self._phone_connected: bool = False
@@ -183,6 +183,8 @@ class DirectKinectEngine:
         self._phone_frame_times: List[float] = []
         self._phone_last_processed_seq: int = 0
         self._last_preview_render_ts: float = 0.0
+        self._last_phone_inf_ts: float = 0.0
+        self._cached_client_connected: bool = False
 
         # Latest rendered RGB preview frame for zero-overhead native Windows UI
         self._preview_lock = threading.Lock()
@@ -355,18 +357,17 @@ class DirectKinectEngine:
             self._phone_connected = connected
             self._phone_client_info = client_info if connected else ""
             if not connected:
-                self._phone_frame = None
+                self._phone_jpeg = None
                 self._phone_rx_fps = 0.0
                 self._phone_frame_times.clear()
 
     def push_phone_jpeg(self, jpeg_bytes: bytes) -> bool:
-        buf = np.frombuffer(jpeg_bytes, dtype=np.uint8)
-        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        if bgr is None or bgr.size == 0:
+        """Store latest encoded phone frame in O(1); decode lazily in engine loop so dropped frames cost 0 CPU."""
+        if not jpeg_bytes:
             return False
         now = time.monotonic()
         with self._phone_lock:
-            self._phone_frame = bgr
+            self._phone_jpeg = jpeg_bytes
             self._phone_seq += 1
             self._phone_last_ts = now
             self._phone_connected = True
@@ -379,6 +380,17 @@ class DirectKinectEngine:
                 self._phone_rx_fps = (len(self._phone_frame_times) - 1) / max(span, 0.05)
         self._phone_event.set()
         return True
+
+    def get_phone_ack_snapshot(self) -> dict:
+        """Ultra-fast status snapshot for WebSocket ACKs (avoids Win32 telemetry reads at 60 Hz)."""
+        with self._stats_lock:
+            return {
+                "tracked": bool(self._stats["tracked"]),
+                "fps": float(self._stats["fps"]),
+                "conf": float(self._stats["avg_confidence"]),
+                "inf_ms": float(self._stats["inference_ms"]),
+                "client_connected": self._cached_client_connected,
+            }
 
     # -- Preview & Telemetry --
 
@@ -393,7 +405,9 @@ class DirectKinectEngine:
             st["phone_connected"] = self._phone_connected and (time.monotonic() - self._phone_last_ts < 4.0)
             st["phone_client"] = self._phone_client_info
             st["phone_fps"] = round(self._phone_rx_fps, 1)
-        st["client"] = self._bridge.read_client_telemetry()
+        client = self._bridge.read_client_telemetry()
+        self._cached_client_connected = bool(client.get("connected", False))
+        st["client"] = client
         return st
 
     # -- Internal Capture & Processing Loop --
@@ -695,6 +709,7 @@ class DirectKinectEngine:
                     menu_mode = self.config.menu_control_mode
                     menu_focused_only = self.config.menu_only_when_focused
                     menu_chimes = self.config.menu_audio_chimes
+                    menu_auto_dance = self.config.menu_auto_dance_mode
 
                 raw_frame: Optional[np.ndarray] = None
 
@@ -739,14 +754,30 @@ class DirectKinectEngine:
                         time.sleep(0.8)
                         continue
                 else:
-                    # Phone Wi-Fi camera source
+                    # Phone Wi-Fi camera source:
+                    # Pace GPU inference to ~33 Hz (matching Kinect10.dll's 30 Hz cadence) so Heavy
+                    # DirectML GPU never saturates the GPU while Legacy Lab renders 1080p 60 FPS,
+                    # while ALWAYS decoding and running on the freshest arriving phone frame!
                     self._release_webcam()
+                    if self._tracker.backend_label == "GPU":
+                        since_last = time.monotonic() - self._last_phone_inf_ts
+                        if since_last < 0.029:
+                            time.sleep(0.029 - since_last)
+
+                    raw_bytes: Optional[bytes] = None
                     with self._phone_lock:
                         seq = self._phone_seq
                         last_ts = self._phone_last_ts
-                        if self._phone_frame is not None and seq != self._phone_last_processed_seq:
-                            raw_frame = self._phone_frame
+                        if self._phone_jpeg is not None and seq != self._phone_last_processed_seq:
+                            raw_bytes = self._phone_jpeg
                             self._phone_last_processed_seq = seq
+
+                    if raw_bytes is not None:
+                        buf = np.frombuffer(raw_bytes, dtype=np.uint8)
+                        decoded = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+                        if decoded is not None and decoded.size > 0:
+                            raw_frame = decoded
+                            self._last_phone_inf_ts = time.monotonic()
 
                     if raw_frame is None:
                         stale = (time.monotonic() - last_ts) > 2.0
@@ -784,13 +815,14 @@ class DirectKinectEngine:
                     silhouette_threshold=sil_thresh,
                 )
 
-                # Evaluate hands-free menu gestures (Arrow Gestures OR Xbox Hand Cursor)
+                # Evaluate hands-free menu gestures (Arrow Gestures OR Xbox Hand Cursor / Air Trackpad)
                 menu_fb = self._menu_nav.update(
                     pose.joints_3d if pose.tracked else None,
                     enabled=menu_enabled,
                     mode=menu_mode,
                     only_when_focused=menu_focused_only,
                     audio_feedback=menu_chimes,
+                    auto_dance_mode=menu_auto_dance,
                 )
 
                 # Publish to Kinect10.dll shared memory:
@@ -803,9 +835,10 @@ class DirectKinectEngine:
                 self._bridge.write_image(bgra, kinect_mask, valid=True)
                 frames_published += 1
 
-                # Render RGB preview at up to ~35 Hz so 60 FPS phone tracking doesn't waste time on UI draws
+                # Render RGB preview (~20 Hz in phone mode to keep GPU/CPU free for the game, ~33 Hz on webcam)
                 now_vis = time.monotonic()
-                if (now_vis - self._last_preview_render_ts) >= 0.028:
+                vis_interval = 0.050 if source == "phone" else 0.028
+                if (now_vis - self._last_preview_render_ts) >= vis_interval:
                     self._last_preview_render_ts = now_vis
                     rgb_vis = self._render_preview_rgb(
                         frame_640, pose, show_skel, show_sil, preview_mirror, menu_fb, menu_enabled

@@ -10,11 +10,13 @@ import time
 from typing import List, Optional
 
 os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
 import cv2
 import numpy as np
 
 from .config import AppConfig
+from .dll_installer import inspect_legacylab
 from .menu_gestures import BodyMenuNavigator, GestureFeedback
 from .pose_tracker import (
     DirectKinectPoseTracker,
@@ -132,6 +134,8 @@ class DirectKinectEngine:
         self._cap: Optional[cv2.VideoCapture] = None
         self._active_webcam_index: int = -1
         self._webcam_error: str = ""
+        self._webcam_error_sub: str = ""
+        self._read_buf: Optional[np.ndarray] = None
 
         # Phone stream state (latest frame wins, event-driven instant wakeup)
         self._phone_lock = threading.Lock()
@@ -369,42 +373,117 @@ class DirectKinectEngine:
             self._cap = None
             self._active_webcam_index = -1
 
+    def _describe_busy_webcam(self, idx: int) -> tuple[str, str]:
+        """Return a clear (headline, subtitle) when another process already holds the webcam."""
+        try:
+            with self._cfg_lock:
+                game_dir = self.config.legacylab_dir
+            if game_dir:
+                info = inspect_legacylab(game_dir)
+                if info.get("dir_exists") and info.get("dll_status") != "directkinect":
+                    return (
+                        f"Webcam #{idx} is in use (Legacy Lab?)",
+                        "Game update replaced Kinect10.dll - close game & click Install DLL.",
+                    )
+        except Exception:
+            pass
+        return (
+            f"Webcam #{idx} is in use by another app",
+            "Close the other app using the camera, or switch to Phone (Wi-Fi).",
+        )
+
+    def _safe_cap_read(self, cap: cv2.VideoCapture) -> tuple[bool, Optional[np.ndarray]]:
+        """Read into a freshly zeroed buffer so buggy drivers can never return recycled heap memory."""
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
+        if w <= 0 or h <= 0 or w > 4096 or h > 4096:
+            w, h = 640, 480
+        if self._read_buf is None or self._read_buf.shape != (h, w, 3):
+            self._read_buf = np.zeros((h, w, 3), dtype=np.uint8)
+        else:
+            self._read_buf.fill(0)
+
+        ok, frame = cap.read(self._read_buf)
+        if not ok or frame is None or frame.size == 0 or frame.ndim != 3:
+            return False, None
+        # Reject completely unwritten all-zero buffers
+        if int(frame.max()) == 0:
+            return False, None
+        return True, frame.copy()
+
     def _ensure_webcam(self, idx: int, width: int, height: int, fps: int) -> bool:
         if self._cap is not None and self._cap.isOpened() and self._active_webcam_index == idx:
             return True
         self._release_webcam()
 
+        # Prefer CAP_MSMF first (Windows Frame Server): opens fast with HW transforms off,
+        # cleanly reports busy when another app owns the camera, and avoids CAP_DSHOW's
+        # corrupted/uninitialized heap-buffer frames during device preemption.
+        msmf_opened_but_busy = False
         cap = None
-        for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+        for backend in (cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY):
+            if backend != cv2.CAP_MSMF and msmf_opened_but_busy:
+                # Device exists but is locked by another process — NEVER fall through to
+                # CAP_DSHOW, which returns corrupted/uninitialized buffers when busy!
+                break
+            candidate = None
             try:
                 candidate = cv2.VideoCapture(idx, backend)
-                if candidate is not None and candidate.isOpened():
+                if candidate is None or not candidate.isOpened():
+                    if candidate is not None:
+                        candidate.release()
+                    continue
+
+                for prop, val in (
+                    (cv2.CAP_PROP_FRAME_WIDTH, width),
+                    (cv2.CAP_PROP_FRAME_HEIGHT, height),
+                    (cv2.CAP_PROP_FPS, fps),
+                    (cv2.CAP_PROP_BUFFERSIZE, 1),
+                ):
+                    try:
+                        candidate.set(prop, val)
+                    except Exception:
+                        pass
+
+                # Warm-up probe: require a real, non-blank frame before accepting this handle
+                probe_ok = False
+                for _ in range(3):
+                    ok, test_fr = self._safe_cap_read(candidate)
+                    if ok and test_fr is not None:
+                        # On DSHOW fallback, also reject flat/corrupted garbage frames
+                        if backend == cv2.CAP_MSMF or float(test_fr.std()) >= 6.0:
+                            probe_ok = True
+                            break
+                    time.sleep(0.05)
+
+                if probe_ok:
                     cap = candidate
                     break
-                if candidate is not None:
-                    candidate.release()
+
+                candidate.release()
+                if backend == cv2.CAP_MSMF:
+                    msmf_opened_but_busy = True
             except Exception:
-                pass
+                if candidate is not None:
+                    try:
+                        candidate.release()
+                    except Exception:
+                        pass
 
         if cap is None:
-            self._webcam_error = f"Unable to open webcam #{idx}. Check if another app is using it."
+            if msmf_opened_but_busy:
+                title, sub = self._describe_busy_webcam(idx)
+                self._webcam_error = title
+                self._webcam_error_sub = sub
+            else:
+                self._webcam_error = f"Unable to open webcam #{idx}"
+                self._webcam_error_sub = "Check camera connection or switch to Phone (Wi-Fi)."
             return False
-
-        # Safely configure properties (some drivers throw on unsupported properties)
-        for prop, val in (
-            (cv2.CAP_PROP_FRAME_WIDTH, width),
-            (cv2.CAP_PROP_FRAME_HEIGHT, height),
-            (cv2.CAP_PROP_FPS, fps),
-            (cv2.CAP_PROP_BUFFERSIZE, 1),
-        ):
-            try:
-                cap.set(prop, val)
-            except Exception:
-                pass
 
         self._cap = cap
         self._active_webcam_index = idx
         self._webcam_error = ""
+        self._webcam_error_sub = ""
         return True
 
     @staticmethod
@@ -587,20 +666,33 @@ class DirectKinectEngine:
 
                 if source == "webcam":
                     if self._ensure_webcam(cam_idx, cam_w, cam_h, cam_fps):
-                        ok, frame = self._cap.read()
+                        ok, frame = self._safe_cap_read(self._cap)
                         if ok and frame is not None and frame.size > 0:
                             raw_frame = frame
                         else:
-                            self._webcam_error = f"Webcam #{cam_idx} returned empty frame."
+                            title, sub = self._describe_busy_webcam(cam_idx)
+                            self._webcam_error = title
+                            self._webcam_error_sub = sub
                             self._release_webcam()
-                            time.sleep(0.2)
+                            self._bridge.write_pose(None, tracked=False)
+                            self._bridge.write_image(None, None, valid=False)
+                            ph = self._make_placeholder_rgb(title, sub)
+                            with self._preview_lock:
+                                self._preview_rgb = ph
+                                self._preview_seq += 1
+                            with self._stats_lock:
+                                self._stats["source_active"] = False
+                                self._stats["tracked"] = False
+                                self._stats["fps"] = 0.0
+                                self._stats["webcam_error"] = self._webcam_error
+                            time.sleep(0.8)
                             continue
                     else:
                         self._bridge.write_pose(None, tracked=False)
                         self._bridge.write_image(None, None, valid=False)
                         ph = self._make_placeholder_rgb(
-                            "Webcam Unavailable",
-                            self._webcam_error or "Select another camera or switch to Phone (Wi-Fi).",
+                            self._webcam_error or "Webcam Unavailable",
+                            self._webcam_error_sub or "Select another camera or switch to Phone (Wi-Fi).",
                         )
                         with self._preview_lock:
                             self._preview_rgb = ph
@@ -610,7 +702,7 @@ class DirectKinectEngine:
                             self._stats["tracked"] = False
                             self._stats["fps"] = 0.0
                             self._stats["webcam_error"] = self._webcam_error
-                        time.sleep(0.35)
+                        time.sleep(0.8)
                         continue
                 else:
                     # Phone Wi-Fi camera source

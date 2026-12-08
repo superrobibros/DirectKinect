@@ -1077,6 +1077,12 @@ class DirectKinectWindow(ctk.CTk):
         elif st == "compatible_external":
             self.lbl_dll_status.configure(text="✓  Compatible Bridge DLL Detected", text_color=JD_CYAN)
             self.btn_install_dll.configure(text="Upgrade to DirectKinect DLL")
+        elif st == "other":
+            self.lbl_dll_status.configure(
+                text="⚠  Stock/other Kinect10.dll (game updated?) — Install DirectKinect DLL",
+                text_color=JD_GOLD,
+            )
+            self.btn_install_dll.configure(text="Install DirectKinect DLL")
         else:
             self.lbl_dll_status.configure(text="⚠  Kinect10.dll Not Installed Yet", text_color=JD_GOLD)
             self.btn_install_dll.configure(text="Install DirectKinect DLL")

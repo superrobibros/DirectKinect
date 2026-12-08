@@ -9,7 +9,7 @@ A lightweight native Windows **virtual Kinect v1 (`Kinect10.dll`)** emulator pow
   - Auto-generates a local self-signed HTTPS certificate with LAN IP SANs so iOS Safari and Android Chrome allow `getUserMedia()`.
   - **60 FPS Low-Delay Mode** with WebP/JPEG tight compression (~3–8 KB/frame), uncropped full-sensor FOV, multi-lens selector (`Front / Back`, `Next Lens`), hardware zoom slider, Screen Wake Lock, and battery-saving dim overlay.
 - **Hands-Free Body Menu Control**: Navigate game menus from across the room without touching a keyboard, with built-in **Dance Mode Pause/Resume** and **game focus guard**.
-- **Clean-Room x64 `Kinect10.dll` Bridge**: Open-source C++ virtual Kinect v1 sensor (`bridge/Kinect10.cpp`) outputting 20-joint 3D skeletons, 640×480 BGRA color frames, and 320×240 depth+player-index silhouettes at 60 Hz, with 1-click install/update, automatic backup, restore, and optional **auto-start when the game launches** (zero background daemon overhead).
+- **Clean-Room x64 `Kinect10.dll` Bridge**: Open-source C++ virtual Kinect v1 sensor (`bridge/Kinect10.cpp`) outputting 20-joint 3D skeletons, 640×480 BGRA color frames, and 320×240 depth+player-index silhouettes at native 30 Hz Kinect v1 cadence, with 1-click install/update, automatic backup, restore, and optional **auto-start when the game launches** (zero background daemon overhead).
 
 ---
 

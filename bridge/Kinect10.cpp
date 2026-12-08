@@ -646,7 +646,7 @@ public:
     static DWORD WINAPI EventPumperProc(LPVOID param) {
         DirectKinectSensor* self = (DirectKinectSensor*)param;
         while (InterlockedCompareExchange(&self->pumperRunning, 1, 1) == 1) {
-            Sleep(16); // ~60 Hz low-latency frame cadence
+            Sleep(33); // Authentic 30 Hz Kinect v1 hardware frame cadence (required by Just Dance move classifiers!)
             if (InterlockedCompareExchange(&self->pumperRunning, 1, 1) != 1) break;
             if (self->frameEndEvent) SetEvent(self->frameEndEvent);
             if (self->skelEvent)     SetEvent(self->skelEvent);

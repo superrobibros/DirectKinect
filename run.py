@@ -20,9 +20,6 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 from directkinect.camera_manager import DirectKinectEngine
 from directkinect.config import AppConfig, sync_autolaunch_ini
-from directkinect.desktop_ui import DirectKinectWindow
-from directkinect.net_tls import discover_lan_ips, ensure_tls_cert
-from directkinect.server import PhoneCameraServer
 
 
 def _acquire_running_mutex():
@@ -52,19 +49,25 @@ def main() -> None:
     except Exception:
         pass
 
+    # Start engine FIRST so DirectKinect claims the PC webcam and signals
+    # Local\DirectKinectCameraReady before importing heavy UI/TLS/server modules!
+    engine = DirectKinectEngine(cfg)
+    engine.start()
+
+    from directkinect.desktop_ui import DirectKinectWindow
+    from directkinect.net_tls import discover_lan_ips, ensure_tls_cert
+    from directkinect.server import PhoneCameraServer
+
     lan_ips = discover_lan_ips()
     ip_list = [x["ip"] for x in lan_ips]
     cert_path, key_path = ensure_tls_cert(ip_list)
 
-    engine = DirectKinectEngine(cfg)
     phone_server = PhoneCameraServer(
         engine=engine,
         port=cfg.https_port,
         cert_path=str(cert_path),
         key_path=str(key_path),
     )
-
-    engine.start()
     phone_server.start()
 
     try:

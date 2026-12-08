@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -112,12 +113,52 @@ def list_webcams(active_index: int = -1, max_probe: int = 4) -> List[dict]:
     return cams
 
 
+def signal_camera_ready_event() -> None:
+    """Signal Local\\DirectKinectCameraReady so an auto-launching Kinect10.dll can resume the game."""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p]
+        k32.CreateEventW.restype = ctypes.c_void_p
+        k32.SetEvent.argtypes = [ctypes.c_void_p]
+        k32.SetEvent.restype = ctypes.c_bool
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_bool
+        h = k32.CreateEventW(None, True, False, "Local\\DirectKinectCameraReady")
+        if h:
+            k32.SetEvent(h)
+            k32.CloseHandle(h)
+    except Exception:
+        pass
+
+
 class DirectKinectEngine:
     """Owns the camera capture thread, MediaPipe tracker, preview renderer, and Kinect SHM writer."""
 
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self._cfg_lock = threading.RLock()
+
+        # Webcam state (claimed BEFORE heavy ONNX model load so auto-launched DirectKinect
+        # wins the webcam race against Legacy Lab's built-in fallback webcam!)
+        self._cap: Optional[cv2.VideoCapture] = None
+        self._active_webcam_index: int = -1
+        self._webcam_error: str = ""
+        self._webcam_error_sub: str = ""
+        self._read_buf: Optional[np.ndarray] = None
+
+        if config.source == "webcam":
+            try:
+                self._ensure_webcam(
+                    config.webcam_index,
+                    config.webcam_width,
+                    config.webcam_height,
+                    config.webcam_fps,
+                )
+            except Exception:
+                pass
+        # Always unblock Kinect10.dll immediately once webcam claim succeeded/attempted (or phone mode)
+        signal_camera_ready_event()
+
         self._bridge = KinectSharedMemoryBridge()
         self._menu_nav = BodyMenuNavigator()
         self._tracker = DirectKinectPoseTracker(
@@ -129,13 +170,6 @@ class DirectKinectEngine:
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
-
-        # Webcam state
-        self._cap: Optional[cv2.VideoCapture] = None
-        self._active_webcam_index: int = -1
-        self._webcam_error: str = ""
-        self._webcam_error_sub: str = ""
-        self._read_buf: Optional[np.ndarray] = None
 
         # Phone stream state (latest frame wins, event-driven instant wakeup)
         self._phone_lock = threading.Lock()

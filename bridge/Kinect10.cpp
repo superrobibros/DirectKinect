@@ -1088,6 +1088,13 @@ static void TryAutoLaunchHost() {
     PROCESS_INFORMATION pi = {};
     const wchar_t* cwdPtr = (cwdBuf[0] != L'\0') ? cwdBuf : nullptr;
 
+    // Create/reset a readiness event so DirectKinect can claim the PC webcam FIRST
+    // before the game continues initializing its own fallback webcam capture.
+    HANDLE hReady = CreateEventW(nullptr, TRUE, FALSE, L"Local\\DirectKinectCameraReady");
+    if (hReady) {
+        ResetEvent(hReady);
+    }
+
     BOOL ok = CreateProcessW(
         exeBuf,
         cmdBuf,
@@ -1102,9 +1109,21 @@ static void TryAutoLaunchHost() {
     );
     if (ok) {
         CloseHandle(pi.hThread);
+        if (hReady) {
+            HANDLE waitHandles[2] = { hReady, pi.hProcess };
+            DWORD t0 = GetTickCount();
+            DWORD wr = WaitForMultipleObjects(2, waitHandles, FALSE, 12000);
+            DWORD elapsed = GetTickCount() - t0;
+            LogMsg("[DirectKinect] Auto-launched DirectKinect host app (ready_wait=%lu, %lums)", wr, elapsed);
+            CloseHandle(hReady);
+        } else {
+            LogMsg("[DirectKinect] Auto-launched DirectKinect host app");
+        }
         CloseHandle(pi.hProcess);
-        LogMsg("[DirectKinect] Auto-launched DirectKinect host app");
     } else {
+        if (hReady) {
+            CloseHandle(hReady);
+        }
         LogMsg("[DirectKinect] Auto-launch failed (err=%lu)", GetLastError());
     }
 }

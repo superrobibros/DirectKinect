@@ -1040,8 +1040,58 @@ static void EnsureInitialized() {
     }
 }
 
+static bool WritePendingRelaunchFile(const wchar_t* path) {
+    wchar_t exePath[MAX_PATH] = {};
+    wchar_t cwdPath[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) {
+        return false;
+    }
+    GetCurrentDirectoryW(MAX_PATH, cwdPath);
+    const wchar_t* cmdLine = GetCommandLineW();
+    if (!cmdLine) cmdLine = L"";
+
+    HANDLE hFile = CreateFileW(
+        path,
+        GENERIC_WRITE,
+        0,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    // Write UTF-16 LE BOM + simple key=value lines (exact cmdline preserved without INI quote stripping)
+    const uint16_t bom = 0xFEFF;
+    DWORD written = 0;
+    WriteFile(hFile, &bom, sizeof(bom), &written, nullptr);
+
+    wchar_t buf[4096] = {};
+    int len = _snwprintf_s(
+        buf,
+        4096,
+        _TRUNCATE,
+        L"pid=%lu\r\nexe=%s\r\ncmdline=%s\r\ncwd=%s\r\n",
+        (unsigned long)GetCurrentProcessId(),
+        exePath,
+        cmdLine,
+        cwdPath
+    );
+    bool ok = (len > 0) && WriteFile(hFile, buf, (DWORD)(len * sizeof(wchar_t)), &written, nullptr);
+    CloseHandle(hFile);
+    return ok;
+}
+
 static void TryAutoLaunchHost() {
     if (InterlockedCompareExchange(&g_autoLaunchAttempted, 1, 0) != 0) {
+        return;
+    }
+
+    // Prevent any relaunch loop when this game instance was already launched by DirectKinect
+    wchar_t relaunchFlag[16] = {};
+    if (GetEnvironmentVariableW(L"DIRECTKINECT_RELAUNCHED", relaunchFlag, 16) > 0) {
         return;
     }
 
@@ -1054,7 +1104,7 @@ static void TryAutoLaunchHost() {
 
     wchar_t localAppData[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH - 40) {
+    if (n == 0 || n >= MAX_PATH - 48) {
         return;
     }
 
@@ -1076,24 +1126,34 @@ static void TryAutoLaunchHost() {
         return;
     }
 
+    wchar_t pendingPath[MAX_PATH] = {};
+    _snwprintf_s(pendingPath, MAX_PATH, _TRUNCATE, L"%s\\DirectKinect\\pending_relaunch.txt", localAppData);
+    bool wrotePending = WritePendingRelaunchFile(pendingPath);
+
     wchar_t cmdBuf[1024] = {};
     if (scriptBuf[0] != L'\0') {
-        _snwprintf_s(cmdBuf, 1024, _TRUNCATE, L"\"%s\" \"%s\"", exeBuf, scriptBuf);
+        _snwprintf_s(
+            cmdBuf,
+            1024,
+            _TRUNCATE,
+            wrotePending ? L"\"%s\" \"%s\" --relaunch-game" : L"\"%s\" \"%s\"",
+            exeBuf,
+            scriptBuf
+        );
     } else {
-        _snwprintf_s(cmdBuf, 1024, _TRUNCATE, L"\"%s\"", exeBuf);
+        _snwprintf_s(
+            cmdBuf,
+            1024,
+            _TRUNCATE,
+            wrotePending ? L"\"%s\" --relaunch-game" : L"\"%s\"",
+            exeBuf
+        );
     }
 
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
     const wchar_t* cwdPtr = (cwdBuf[0] != L'\0') ? cwdBuf : nullptr;
-
-    // Create/reset a readiness event so DirectKinect can claim the PC webcam FIRST
-    // before the game continues initializing its own fallback webcam capture.
-    HANDLE hReady = CreateEventW(nullptr, TRUE, FALSE, L"Local\\DirectKinectCameraReady");
-    if (hReady) {
-        ResetEvent(hReady);
-    }
 
     BOOL ok = CreateProcessW(
         exeBuf,
@@ -1109,20 +1169,19 @@ static void TryAutoLaunchHost() {
     );
     if (ok) {
         CloseHandle(pi.hThread);
-        if (hReady) {
-            HANDLE waitHandles[2] = { hReady, pi.hProcess };
-            DWORD t0 = GetTickCount();
-            DWORD wr = WaitForMultipleObjects(2, waitHandles, FALSE, 12000);
-            DWORD elapsed = GetTickCount() - t0;
-            LogMsg("[DirectKinect] Auto-launched DirectKinect host app (ready_wait=%lu, %lums)", wr, elapsed);
-            CloseHandle(hReady);
-        } else {
-            LogMsg("[DirectKinect] Auto-launched DirectKinect host app");
-        }
         CloseHandle(pi.hProcess);
+        if (wrotePending) {
+            // Exit this early game instance immediately so it releases the PC webcam;
+            // DirectKinect will fully initialize (claiming the camera & loading the pose model)
+            // and then relaunch the game with DIRECTKINECT_RELAUNCHED=1!
+            LogMsg("[DirectKinect] Handed off to DirectKinect (pid=%lu); exiting to release camera first",
+                   (unsigned long)GetCurrentProcessId());
+            ExitProcess(0);
+        }
+        LogMsg("[DirectKinect] Auto-launched DirectKinect host app");
     } else {
-        if (hReady) {
-            CloseHandle(hReady);
+        if (wrotePending) {
+            DeleteFileW(pendingPath);
         }
         LogMsg("[DirectKinect] Auto-launch failed (err=%lu)", GetLastError());
     }
